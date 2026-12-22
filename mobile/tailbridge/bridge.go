@@ -285,6 +285,62 @@ func StartNodeWithAuthKey(stateDir, nodeName, authKey string) (string, error) {
 	return defaultBridge.startNodeWithAuthKey(stateDir, nodeName, authKey, nil)
 }
 
+// StartNodeWithSeed creates and starts the tsnet node with an externally
+// supplied Ed25519 seed (base64, exactly 32 bytes). The Android layer keeps the
+// seed encrypted under a hardware-backed Keystore key and hands the plaintext
+// over only for the lifetime of this call, so this path never writes the
+// device private key to disk. An empty seedBase64 keeps the legacy preview
+// behaviour (seed file inside stateDir).
+func StartNodeWithSeed(stateDir, nodeName, seedBase64 string) (string, error) {
+	return defaultBridge.startNodeWithSeed(stateDir, nodeName, "", seedBase64)
+}
+
+// StartNodeWithSeedAndAuthKey is StartNodeWithSeed plus unattended enrollment
+// with the user's own auth key.
+func StartNodeWithSeedAndAuthKey(stateDir, nodeName, seedBase64, authKey string) (string, error) {
+	return defaultBridge.startNodeWithSeed(stateDir, nodeName, authKey, seedBase64)
+}
+
+func (s *bridgeService) startNodeWithSeed(stateDir, nodeName, authKey, seedBase64 string) (string, error) {
+	cfg := NodeConfig{StateDir: stateDir, Hostname: nodeName, AuthKey: authKey}
+	if err := ValidateNodeConfig(cfg); err != nil {
+		return "", err
+	}
+	signer, err := signerFromSeedBase64(seedBase64)
+	if err != nil {
+		return "", err
+	}
+	return s.startNodeFromConfig(cfg, signer)
+}
+
+// signerFromSeedBase64 decodes a 32-byte Ed25519 seed into a software signer.
+// An empty value returns a nil Signer, which keeps the legacy on-disk preview
+// identity so old callers keep working. The decoded seed is wiped after the
+// signer has copied it.
+func signerFromSeedBase64(seedBase64 string) (Signer, error) {
+	trimmed := strings.TrimSpace(seedBase64)
+	if trimmed == "" {
+		return nil, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, protoErr(ErrCodeInvalidField, "identity seed is not valid base64")
+	}
+	defer func() {
+		for i := range raw {
+			raw[i] = 0
+		}
+	}()
+	if len(raw) != 32 {
+		return nil, protoErr(ErrCodeInvalidField, "identity seed must be exactly 32 bytes")
+	}
+	signer, err := NewSoftwareSignerFromSeed(raw)
+	if err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
+
 func (s *bridgeService) startNodeWithAuthKey(stateDir, nodeName, authKey string, external Signer) (string, error) {
 	cfg := NodeConfig{StateDir: stateDir, Hostname: nodeName, AuthKey: authKey}
 	if err := ValidateNodeConfig(cfg); err != nil {

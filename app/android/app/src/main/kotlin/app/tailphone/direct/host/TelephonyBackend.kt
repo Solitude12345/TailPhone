@@ -63,6 +63,14 @@ interface TelephonyBackendListener {
 object TelephonyOps {
     const val STATUS = "status"
     const val HISTORY = "history"
+    /**
+     * 系统通话记录（`content://call_log/calls`）。
+     *
+     * 与 [HISTORY]（短信）分开成独立 op 的原因：两者权限模型完全不同
+     * （`READ_SMS` vs `READ_CALL_LOG`），公开 API 模式下用户可能只授其一；
+     * 合在一个 op 里会让「只缺通话记录权限」退化成整条历史都不可用。
+     */
+    const val CALL_LOG = "call_log"
     const val SEND = "send"
     const val DIAL = "dial"
     const val ANSWER = "answer"
@@ -79,7 +87,7 @@ object TelephonyOps {
 
     /** 协议里全部合法 op。 */
     val ALL: Set<String> = setOf(
-        STATUS, HISTORY, SEND, DIAL, ANSWER, HANGUP,
+        STATUS, HISTORY, CALL_LOG, SEND, DIAL, ANSWER, HANGUP,
         SWITCH_PROFILE, MEDIA_PREPARE, MEDIA_START, MEDIA_STOP,
         REMOTE_BEGIN, REMOTE_FRAME, REMOTE_INPUT, REMOTE_END,
     )
@@ -87,8 +95,9 @@ object TelephonyOps {
     /**
      * 普通用户无需任何特权即可获得的能力（公开 API 模式）。
      * 注意 [STATUS] 在公开 API 模式下是**降级**版本：没有精确通话状态与媒体能力。
+     * [CALL_LOG] 同样只需要运行时权限 `READ_CALL_LOG`，不需要 shell 身份。
      */
-    val PUBLIC_API: Set<String> = setOf(STATUS, HISTORY, SEND, DIAL, ANSWER, HANGUP)
+    val PUBLIC_API: Set<String> = setOf(STATUS, HISTORY, CALL_LOG, SEND, DIAL, ANSWER, HANGUP)
 
     /** 必须 shell/root 的能力：切卡、通话语音采集与远程控制（UiAutomation）。 */
     val PRIVILEGED_ONLY: Set<String> = setOf(
@@ -100,6 +109,7 @@ object TelephonyOps {
     fun describe(op: String): String = when (op) {
         STATUS -> "设备与通话状态"
         HISTORY -> "短信与通话记录"
+        CALL_LOG -> "系统通话记录"
         SEND -> "发送短信"
         DIAL -> "拨出电话"
         ANSWER -> "接听来电"

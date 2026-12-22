@@ -27,6 +27,20 @@ func StartNodeWithAuthKey(stateDir, nodeName, authKey string) (string, error) {
 	return tailbridge.StartNodeWithAuthKey(stateDir, nodeName, authKey)
 }
 
+// StartNodeWithSeed starts the node with an externally supplied Ed25519 seed
+// (base64, 32 bytes) instead of a seed file inside stateDir. The Android layer
+// keeps the seed encrypted under a hardware-backed Keystore key and passes the
+// plaintext only for this call, so the device private key never lands on disk.
+func StartNodeWithSeed(stateDir, nodeName, seedBase64 string) (string, error) {
+	return tailbridge.StartNodeWithSeed(stateDir, nodeName, seedBase64)
+}
+
+// StartNodeWithSeedAndAuthKey is StartNodeWithSeed plus unattended enrollment
+// with the user's own auth key.
+func StartNodeWithSeedAndAuthKey(stateDir, nodeName, seedBase64, authKey string) (string, error) {
+	return tailbridge.StartNodeWithSeedAndAuthKey(stateDir, nodeName, seedBase64, authKey)
+}
+
 // NodeStatus returns the node status JSON (state, nodeId, ipv4, authUrl, ...).
 func NodeStatus(handle string) (string, error) {
 	return tailbridge.NodeStatus(handle)

@@ -1,0 +1,28 @@
+TailPhone — Proprietary License
+Copyright (c) 2026 TailPhone. All rights reserved.
+
+This repository and the application it builds (the "Software") are proprietary.
+No license, express or implied, is granted to copy, modify, distribute,
+sublicense, sell, or otherwise use the Software, in whole or in part, without
+the prior written permission of the copyright holder. All rights not expressly
+granted are reserved.
+
+The Software is provided "AS IS", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose and noninfringement. In no event shall the
+copyright holder be liable for any claim, damages or other liability, whether in
+an action of contract, tort or otherwise, arising from, out of or in connection
+with the Software or the use or other dealings in the Software.
+
+Third-party components
+----------------------
+
+The Software bundles, links against, or is built with third-party components
+that remain under their own licenses and are NOT covered by the terms above.
+Those components, and the license files shipped with them, are listed in
+THIRD_PARTY_NOTICES.md. Nothing in this file modifies or restricts the rights
+granted to you by those third-party licenses.
+
+This file intentionally does not select an open-source license for the
+first-party code: the project is proprietary unless the copyright holder states
+otherwise in writing.

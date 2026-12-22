@@ -11,8 +11,10 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.AccessNetworkConstants
@@ -163,6 +165,17 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
             val missing = requiredPermissions(op)
                 .filterNot { granted(it) }
                 .map { permissionLabel(it) }
+            // 通话记录缺权限必须**如实**报 permission_required 并列出缺失权限：
+            // 静默返回空列表会被主控当成「这台设备没有任何通话」，属于误导性降级。
+            if (op == TelephonyOps.CALL_LOG) {
+                throw TailPhoneException(
+                    PERMISSION_REQUIRED,
+                    "「${TelephonyOps.describe(op)}」缺少运行时权限：${missing.joinToString("、")}",
+                    linkedMapOf(
+                        "missingPermissions" to requiredPermissions(op).filterNot { granted(it) },
+                    ),
+                )
+            }
             throw TailPhoneException(
                 ErrorCodes.ACTIVATION_REQUIRED,
                 "「${TelephonyOps.describe(op)}」缺少运行时权限：${missing.joinToString("、")}",
@@ -171,6 +184,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
         return when (op) {
             TelephonyOps.STATUS -> status()
             TelephonyOps.HISTORY -> history(args)
+            TelephonyOps.CALL_LOG -> callLog(args)
             TelephonyOps.SEND -> send(args)
             TelephonyOps.DIAL -> dial(args)
             TelephonyOps.ANSWER -> answer()
@@ -206,8 +220,27 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
                 "downlinkSource" to "none",
                 "reason" to "公开 API 无法采集通话语音，需要特权模式（ADB/Shizuku）",
             ),
-        )
+        ).apply {
+            // 本机存储：被控端「托管概览」的存储行直接读电话层 status（`getHostTelephonyStatus`
+            // 的 statusJson），而不是 Direct v3 的 statusToProtocol，所以两个出口都要带。
+            // 字段名与协议路径、Dart 侧完全一致；取不到就不写（老端按「未知」处理，不显示 0 B）。
+            storageFields()?.let { (total, free) ->
+                put("storageTotalBytes", total)
+                put("storageFreeBytes", free)
+            }
+        }
     }
+
+    /**
+     * data 分区总量/可用量；任何异常或读数不自洽都返回 null（存储是可选诊断信息，
+     * 绝不能让整条 status 失败，也不能上报 `free > total` 这种会被 Dart 丢弃的读数）。
+     */
+    private fun storageFields(): Pair<Long, Long>? = runCatching {
+        val stat = StatFs(Environment.getDataDirectory().absolutePath)
+        val total = stat.totalBytes
+        val free = stat.availableBytes
+        if (total > 0L && free in 0L..total) total to free else null
+    }.getOrNull()
 
     /** 粗粒度通话快照；字段名与 `TelephonyCore.callSnapshot()` 一致。 */
     private fun callSnapshot(): JSONObject {
@@ -341,6 +374,82 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
             throw TailPhoneException(ErrorCodes.INTERNAL_ERROR, "读取短信记录失败（细节已省略，避免泄漏正文）", null, error)
         }
         return json("messages" to rows, "nextId" to next)
+    }
+
+    // ------------------------------------------------------------------ call_log
+
+    /**
+     * 系统通话记录（`content://call_log/calls`）。返回结构与特权实现
+     * `TelephonyCore.callLog()` 逐字一致：`{calls:[{id,number,date,duration,type,subscriptionId}],nextId}`。
+     *
+     * 分页语义与 [history] 相同：
+     *  - 固定倒序 `_id DESC`，只向前翻页（有 `beforeId` 时 `_id < ?`）；
+     *  - 查询取 `limit + 1` 行，多出的一行只用于让控制面判断 `hasMore`；
+     *  - `nextId` = 本页最后一条的 `_id`，下一页用 `beforeId` 续读。
+     *
+     * 隐私：本方法只读通话记录的号码/时长/类型，不写任何日志；
+     * 异常消息一律不回显号码（系统异常原文可能带号码，故只保留类名）。
+     */
+    private fun callLog(args: Map<String, Any?>): JSONObject {
+        // 字段白名单与特权侧 `Wire.fields(args, "limit", "beforeId")` 一致。
+        ensureFields(args, "limit", "beforeId")
+        val limit = (optionalBoundedLong(args, "limit", 1L, 100L) ?: 50L).toInt()
+        val before = optionalBoundedLong(args, "beforeId", 1L, Long.MAX_VALUE)
+        val sortOrder = "_id DESC LIMIT " + (limit + 1)
+        val selection = if (before != null) "_id < ?" else null
+        val selectionArgs = if (before != null) arrayOf(before.toString()) else null
+
+        val rows = JSONArray()
+        var next = 0L
+        try {
+            appContext.contentResolver.query(
+                CALL_LOG_URI,
+                CALL_LOG_COLUMNS,
+                selection,
+                selectionArgs,
+                sortOrder,
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndex("_id")
+                val numberIndex = cursor.getColumnIndex("number")
+                val dateIndex = cursor.getColumnIndex("date")
+                val durationIndex = cursor.getColumnIndex("duration")
+                val typeIndex = cursor.getColumnIndex("type")
+                val subIndex = cursor.getColumnIndex("subscription_id")
+                while (cursor.moveToNext()) {
+                    if (rows.length() == limit) {
+                        // 与特权实现一致：nextId 指向本页最后一条，下一页用 beforeId 续读。
+                        next = rows.getJSONObject(rows.length() - 1).getLong("id")
+                        break
+                    }
+                    rows.put(
+                        json(
+                            "id" to if (idIndex < 0) 0L else cursor.getLong(idIndex),
+                            "number" to if (numberIndex < 0 || cursor.isNull(numberIndex)) "" else cursor.getString(numberIndex),
+                            "date" to if (dateIndex < 0 || cursor.isNull(dateIndex)) 0L else cursor.getLong(dateIndex),
+                            "duration" to if (durationIndex < 0 || cursor.isNull(durationIndex)) 0L else cursor.getLong(durationIndex),
+                            "type" to if (typeIndex < 0 || cursor.isNull(typeIndex)) 0 else cursor.getInt(typeIndex),
+                            "subscriptionId" to if (subIndex < 0 || cursor.isNull(subIndex)) -1 else cursor.getInt(subIndex),
+                        ),
+                    )
+                }
+            }
+        } catch (error: SecurityException) {
+            // 权限在查询过程中被撤销（或厂商 ROM 额外校验）时同样如实上报，不吞异常。
+            throw TailPhoneException(
+                PERMISSION_REQUIRED,
+                "缺少读取通话记录的权限：读取通话记录",
+                linkedMapOf("missingPermissions" to listOf(Manifest.permission.READ_CALL_LOG)),
+                error,
+            )
+        } catch (error: Throwable) {
+            throw TailPhoneException(
+                ErrorCodes.INTERNAL_ERROR,
+                "读取通话记录失败（${error.javaClass.simpleName}；系统异常原文已省略，避免泄漏号码）",
+                null,
+                error,
+            )
+        }
+        return json("calls" to rows, "nextId" to next)
     }
 
     // ------------------------------------------------------------------ send
@@ -604,6 +713,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
      * 动态能力规则（全部基于**当前**运行时权限，每次读取都重新计算）：
      *  - `status`   ← `READ_PHONE_STATE`（没有它拿不到通话状态与订阅列表）；
      *  - `history`  ← `READ_SMS`；
+     *  - `call_log` ← `READ_CALL_LOG`（与短信权限彼此独立，缺一不影响另一项）；
      *  - `send`     ← `SEND_SMS` + `READ_PHONE_STATE`（需要枚举已激活订阅，禁止静默回退到别的卡）；
      *  - `dial`     ← `CALL_PHONE` + `READ_PHONE_STATE`（需要解析 subId 对应的 PhoneAccountHandle）；
      *  - `answer`   ← `ANSWER_PHONE_CALLS`；
@@ -614,6 +724,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
     private fun computeCapabilities(): Set<String> {
         val phoneState = granted(Manifest.permission.READ_PHONE_STATE)
         val readSms = granted(Manifest.permission.READ_SMS)
+        val readCallLog = granted(Manifest.permission.READ_CALL_LOG)
         val sendSms = granted(Manifest.permission.SEND_SMS)
         val callPhone = granted(Manifest.permission.CALL_PHONE)
         val answerCalls = granted(Manifest.permission.ANSWER_PHONE_CALLS)
@@ -621,6 +732,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
         val result = LinkedHashSet<String>()
         if (phoneState) result.add(TelephonyOps.STATUS)
         if (readSms) result.add(TelephonyOps.HISTORY)
+        if (readCallLog) result.add(TelephonyOps.CALL_LOG)
         if (sendSms && phoneState) result.add(TelephonyOps.SEND)
         if (callPhone && phoneState) result.add(TelephonyOps.DIAL)
         if (answerCalls) result.add(TelephonyOps.ANSWER)
@@ -631,6 +743,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
     private fun requiredPermissions(op: String): List<String> = when (op) {
         TelephonyOps.STATUS -> listOf(Manifest.permission.READ_PHONE_STATE)
         TelephonyOps.HISTORY -> listOf(Manifest.permission.READ_SMS)
+        TelephonyOps.CALL_LOG -> listOf(Manifest.permission.READ_CALL_LOG)
         TelephonyOps.SEND -> listOf(Manifest.permission.SEND_SMS, Manifest.permission.READ_PHONE_STATE)
         TelephonyOps.DIAL -> listOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE)
         TelephonyOps.ANSWER -> listOf(Manifest.permission.ANSWER_PHONE_CALLS)
@@ -641,6 +754,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
     private fun permissionLabel(permission: String): String = when (permission) {
         Manifest.permission.READ_PHONE_STATE -> "电话状态"
         Manifest.permission.READ_SMS -> "读取短信"
+        Manifest.permission.READ_CALL_LOG -> "读取通话记录"
         Manifest.permission.SEND_SMS -> "发送短信"
         Manifest.permission.CALL_PHONE -> "拨打电话"
         Manifest.permission.ANSWER_PHONE_CALLS -> "接听/挂断电话"
@@ -1183,8 +1297,18 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
         const val EXTRA_PART = "app.tailphone.direct.part"
         const val EXTRA_PARTS = "app.tailphone.direct.parts"
 
+        /**
+         * 缺权限时的稳定错误码。控制面/主控靠它区分「权限不足」与「其他失败」，
+         * 因此不能与 `activation_required`（需要 ADB/Shizuku）混用。
+         */
+        const val PERMISSION_REQUIRED = "permission_required"
+
         val SMS_URI: Uri = Uri.parse("content://sms")
         val SMS_COLUMNS = arrayOf("_id", "address", "body", "date", "type", "sub_id")
+
+        /** `content://call_log/calls` 的等价 Uri；列名用系统 CallLog.Calls 常量对应的字符串。 */
+        val CALL_LOG_URI: Uri = Uri.parse("content://call_log/calls")
+        val CALL_LOG_COLUMNS = arrayOf("_id", "number", "date", "duration", "type", "subscription_id")
 
         val ATTEMPT_ID_PATTERN = Regex("^[A-Za-z0-9-]{1,100}$")
         val NUMBER_PATTERN = Regex("^\\+?[0-9]{3,20}$")
@@ -1195,6 +1319,7 @@ class PublicApiTelephonyBackend(private val context: Context) : TelephonyBackend
         val REQUIRED_PERMISSIONS = listOf(
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.READ_SMS,
+            Manifest.permission.READ_CALL_LOG,
             Manifest.permission.SEND_SMS,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.ANSWER_PHONE_CALLS,

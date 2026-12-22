@@ -16,8 +16,9 @@ import app.tailphone.direct.role.Role
 import app.tailphone.direct.role.RoleManager
 
 /**
- * 一通已登记的远程来电（仅内部标识与用于横幅展示的清洗后号码）。
- * hostId/callId/sessionId 只出现在 PendingIntent data URI 与内部表；displayNumber 仅用于通知标题。
+ * 一通已登记的远程来电（仅内部标识与用于应用内展示的清洗后号码）。
+ * hostId/callId/sessionId 只出现在 PendingIntent data URI 与内部表；
+ * displayNumber 只在应用内 UI 使用，**绝不**进入任何通知字段（标题/正文/extras/ticker/日志）。
  */
 data class IncomingCallRecord(
     val hostId: String,
@@ -38,7 +39,9 @@ data class IncomingCallRecord(
  *  - 每个 (hostId, callId) 使用独立的 Notification tag + id（由 SHA-256 派生，不复用固定 2001）；
  *  - 每个动作的 PendingIntent 使用唯一 data URI（tailphone://call/{hostId}/{callId}/{action}）+ 派生 requestCode；
  *  - 通知 action 的 extras / data URI 只携带 hostId、callId、sessionId 等内部标识；
- *    完整号码只出现在通知标题（用户要求锁屏横幅也显示号码），不写日志、不放 extras。
+ *    来电号码**不进入任何通知字段**：标题固定「TailPhone 来电」、正文为通用提示，
+ *    通知整体 VISIBILITY_PRIVATE（锁屏只渲染 publicVersion，内容同样为空），
+ *    号码只在应用内 UI 展示。
  *
  * 并发：
  *  - 第一通来电使用带铃声的高优先级渠道；后续并发来电使用静音高优先级渠道（横幅+短振动），不覆盖旧通知；
@@ -367,8 +370,9 @@ object CallNotificationManager {
     }
 
     /**
-     * 来电号码仅用于通知标题：去掉控制字符、合并空白、最多 48 个 code point（先截断原始长度）。
-     * 空值/全空白 → [UNKNOWN_CALLER]。绝不写日志、不放 data URI/extras。
+     * 来电号码清洗：去掉控制字符、合并空白、最多 48 个 code point（先截断原始长度）。
+     * 空值/全空白 → [UNKNOWN_CALLER]。
+     * 清洗结果只用于应用内 UI 展示，**绝不**进入通知字段、data URI、extras 或日志。
      */
     private fun sanitizeCallerNumber(raw: String): String {
         val limited = raw.take(MAX_RAW_CALLER_LENGTH)
@@ -432,20 +436,38 @@ object CallNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // 用户要求来电横幅（含锁屏）显示号码，因此来电通知使用 VISIBILITY_PUBLIC。
+        // 通知**绝不**包含号码：标题固定为「TailPhone 来电」，正文是通用提示。
+        // 号码只出现在应用内 UI（call_page / incoming_page），不进标题/正文/extras/data URI/ticker/日志。
+        //
+        // 可见性用 PRIVATE 而不是 SECRET：SECRET 的语义是「安全锁屏上完全不展示这条通知的任何部分」，
+        // 连「接听 / 挂断」动作按钮都不会渲染——通知接听会直接失效，这比「不显示号码」严重得多。
+        // PRIVATE 才是我们要的取舍：横幅与动作在锁屏可见，但内容为空（号码只在应用内 UI）。
+        // 安全锁屏只渲染 publicVersion，非安全锁屏渲染本体，两者都只有通用文案。
         // 不设置 fullScreenIntent（由产品决定只用 HIGH 渠道 heads-up；避免任何免验证入口）。
+        val title = "TailPhone 来电"
+        val text = "点击接听或拒绝"
+        val publicVersion = Notification.Builder(app, channel)
+            .setSmallIcon(R.drawable.ic_phone)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setShowWhen(false)
+            .build()
         return Notification.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_phone)
-            .setContentTitle(record.displayNumber)
-            .setContentText("远程来电")
+            .setContentTitle(title)
+            .setContentText(text)
             .setCategory(Notification.CATEGORY_CALL)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentIntent)
+            // 动作按钮保留（接听/拒绝本身不带号码），锁屏仍可操作。
             .addAction(Notification.Action.Builder(null, "接听", answerPending).build())
             .addAction(Notification.Action.Builder(null, "挂断", declinePending).build())
             .build()

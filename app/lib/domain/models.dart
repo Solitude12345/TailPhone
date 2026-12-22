@@ -64,6 +64,9 @@ class TailnetStatus {
     this.nodeIp,
     this.authUrl,
     this.message,
+    this.identityProtection = '',
+    this.identityError = '',
+    this.identityMigrationIncomplete = false,
   });
 
   final TailnetPhase phase;
@@ -72,12 +75,55 @@ class TailnetStatus {
   final String? authUrl;
   final String? message;
 
+  /// 节点私钥的保护方式，由原生 `getTailnetStatus` 上报：
+  /// `keystore`（Android Keystore 内的 AES-GCM 包装）、`software-file`
+  /// （Keystore 不可用时的明文回退）、`unavailable`（身份当前不可用：
+  /// 旧明文身份尚未迁移，或 Keystore 密文无法解密）。空串表示尚未探测。
+  final String identityProtection;
+
+  /// 身份保护失败的原因（原生只回固定文案或异常消息，不含 seed、不含路径）。
+  final String identityError;
+
+  /// 旧明文身份文件删除失败：此时磁盘上可能同时存在密文与明文私钥。
+  final bool identityMigrationIncomplete;
+
+  /// 界面用的保护方式文案；未知时明确写「未知」，不猜测。
+  ///
+  /// `unavailable` 必须与「未知」区分：前者是**已确认的故障**，后者只是还没探测。
+  String get identityProtectionLabel {
+    switch (identityProtection) {
+      case 'keystore':
+        return 'Keystore 保护';
+      case 'software-file':
+        return '软件文件（Keystore 不可用）';
+      case 'unavailable':
+        return '身份不可用';
+      default:
+        return '未知';
+    }
+  }
+
+  /// 只有 Keystore 保护才算真正安全；软件文件与不可用都是必须如实暴露的降级状态。
+  bool get identityProtectedByKeystore => identityProtection == 'keystore';
+
+  /// 身份当前不可用（已确认的故障，不是「未探测」）。
+  bool get identityUnavailable => identityProtection == 'unavailable';
+
+  /// 身份保护存在需要用户处理的问题：降级、不可用或明文文件残留。
+  bool get identityNeedsAttention =>
+      identityProtection == 'software-file' ||
+      identityProtection == 'unavailable' ||
+      identityMigrationIncomplete;
+
   TailnetStatus copyWith({
     TailnetPhase? phase,
     String? nodeName,
     String? nodeIp,
     String? authUrl,
     String? message,
+    String? identityProtection,
+    String? identityError,
+    bool? identityMigrationIncomplete,
   }) {
     return TailnetStatus(
       phase: phase ?? this.phase,
@@ -85,6 +131,10 @@ class TailnetStatus {
       nodeIp: nodeIp ?? this.nodeIp,
       authUrl: authUrl ?? this.authUrl,
       message: message ?? this.message,
+      identityProtection: identityProtection ?? this.identityProtection,
+      identityError: identityError ?? this.identityError,
+      identityMigrationIncomplete:
+          identityMigrationIncomplete ?? this.identityMigrationIncomplete,
     );
   }
 }
@@ -112,6 +162,7 @@ enum PermissionScope {
   dial,
   callAudio,
   callControl,
+  callLog,
   profileSwitch,
   remoteControl,
 }
@@ -133,6 +184,8 @@ extension PermissionScopeX on PermissionScope {
         return '通话语音';
       case PermissionScope.callControl:
         return '接听与挂断';
+      case PermissionScope.callLog:
+        return '通话记录';
       case PermissionScope.profileSwitch:
         return '切换号码';
       case PermissionScope.remoteControl:
@@ -156,6 +209,8 @@ extension PermissionScopeX on PermissionScope {
         return '通过加密 WebRTC 传输双向语音';
       case PermissionScope.callControl:
         return '接听、拒接与结束通话';
+      case PermissionScope.callLog:
+        return '读取被控端的系统通话记录';
       case PermissionScope.profileSwitch:
         return '在已确认后切换活动号码';
       case PermissionScope.remoteControl:
@@ -172,6 +227,7 @@ const Set<PermissionScope> allPermissions = {
   PermissionScope.dial,
   PermissionScope.callAudio,
   PermissionScope.callControl,
+  PermissionScope.callLog,
   PermissionScope.profileSwitch,
   PermissionScope.remoteControl,
 };
@@ -339,6 +395,8 @@ class TailPhoneDevice {
     this.appVersion = '0.1.0',
     this.lastSyncCursor,
     this.temperatureC = 34.0,
+    this.storageTotalBytes = 0,
+    this.storageFreeBytes = 0,
   });
 
   final String hostId;
@@ -364,6 +422,23 @@ class TailPhoneDevice {
   final String? lastSyncCursor;
   final double temperatureC;
 
+  /// 被控端内部存储总量（字节）。0 表示未知：旧被控端不上报该字段，
+  /// 界面必须显示「未知」而不是 0 B。
+  final int storageTotalBytes;
+
+  /// 被控端内部存储可用量（字节）。[storageTotalBytes] 为 0 时无意义。
+  final int storageFreeBytes;
+
+  /// 是否拿到了可展示的存储信息。
+  bool get hasStorage => storageTotalBytes > 0;
+
+  /// 已用字节数；总量未知或数据异常时返回 0。
+  int get storageUsedBytes {
+    if (storageTotalBytes <= 0) return 0;
+    final used = storageTotalBytes - storageFreeBytes;
+    return used < 0 ? 0 : used;
+  }
+
   Map<String, Object?> toJson() => {
         'hostId': hostId,
         'nodeId': nodeId,
@@ -387,6 +462,8 @@ class TailPhoneDevice {
         'appVersion': appVersion,
         'lastSyncCursor': lastSyncCursor,
         'temperatureC': temperatureC,
+        'storageTotalBytes': storageTotalBytes,
+        'storageFreeBytes': storageFreeBytes,
       };
 
   factory TailPhoneDevice.fromJson(Map<String, Object?> j) => TailPhoneDevice(
@@ -424,6 +501,8 @@ class TailPhoneDevice {
         appVersion: (j['appVersion'] as String?) ?? '0.1.0',
         lastSyncCursor: j['lastSyncCursor'] as String?,
         temperatureC: (j['temperatureC'] as num?)?.toDouble() ?? 34.0,
+        storageTotalBytes: (j['storageTotalBytes'] as num?)?.toInt() ?? 0,
+        storageFreeBytes: (j['storageFreeBytes'] as num?)?.toInt() ?? 0,
       );
 
   bool get reachable => authorized && enabled && online;
@@ -462,6 +541,8 @@ class TailPhoneDevice {
     String? appVersion,
     String? lastSyncCursor,
     double? temperatureC,
+    int? storageTotalBytes,
+    int? storageFreeBytes,
   }) {
     return TailPhoneDevice(
       hostId: hostId,
@@ -486,6 +567,8 @@ class TailPhoneDevice {
       appVersion: appVersion ?? this.appVersion,
       lastSyncCursor: lastSyncCursor ?? this.lastSyncCursor,
       temperatureC: temperatureC ?? this.temperatureC,
+      storageTotalBytes: storageTotalBytes ?? this.storageTotalBytes,
+      storageFreeBytes: storageFreeBytes ?? this.storageFreeBytes,
     );
   }
 }
@@ -744,7 +827,7 @@ class ActiveCall {
     required this.audioRoute,
     this.connectedAt,
     this.iceState = 'checking',
-    this.mediaPath = '本地 TURN · 等待连通',
+    this.mediaPath = '—',
   });
 
   final String hostId;
@@ -830,6 +913,95 @@ class CallRecord {
   final DateTime startedAt;
   final int durationSeconds;
   final CallOutcome outcome;
+}
+
+/// 被控端**系统通话记录**里一条记录的方向。
+///
+/// 与本地会话记录（[CallRecord] + [CallOutcome]）不同：系统通话记录只知道
+/// Android `CallLog.Calls.TYPE`，没有「已取消」这类本地状态，因此单独建模，
+/// 不去套用本地枚举，避免把远端事实压进本地语义。
+enum CallLogDirection { incoming, outgoing, missed, rejected, unknown }
+
+extension CallLogDirectionX on CallLogDirection {
+  String get wireName => switch (this) {
+        CallLogDirection.incoming => 'incoming',
+        CallLogDirection.outgoing => 'outgoing',
+        CallLogDirection.missed => 'missed',
+        CallLogDirection.rejected => 'rejected',
+        CallLogDirection.unknown => 'unknown',
+      };
+
+  String get label => switch (this) {
+        CallLogDirection.incoming => '已接来电',
+        CallLogDirection.outgoing => '呼出',
+        CallLogDirection.missed => '未接来电',
+        CallLogDirection.rejected => '已拒接',
+        CallLogDirection.unknown => '方向未知',
+      };
+
+  /// 未接或拒接都算「需要用户注意」的来电。
+  bool get isUnanswered =>
+      this == CallLogDirection.missed || this == CallLogDirection.rejected;
+
+  /// 协议里 direction 是字符串；未知取值一律降级为 [CallLogDirection.unknown]，
+  /// 绝不让一条陌生记录把整页丢掉。
+  static CallLogDirection fromWire(Object? value) {
+    switch (value) {
+      case 'incoming':
+        return CallLogDirection.incoming;
+      case 'outgoing':
+        return CallLogDirection.outgoing;
+      case 'missed':
+        return CallLogDirection.missed;
+      case 'rejected':
+        return CallLogDirection.rejected;
+      default:
+        return CallLogDirection.unknown;
+    }
+  }
+}
+
+/// 被控端系统通话记录的一条（Direct v3 `call_log` 的 `CallLogRecord`）。
+///
+/// 只在主控内存中缓存，不落盘：系统通话记录属于被控端隐私，主控只按需展示。
+class CallLogEntry {
+  const CallLogEntry({
+    required this.callId,
+    required this.hostId,
+    required this.profileId,
+    required this.number,
+    required this.direction,
+    required this.startedAt,
+    required this.durationSec,
+  });
+
+  final String callId;
+  final String hostId;
+  final String profileId;
+  final String number;
+  final CallLogDirection direction;
+  final DateTime startedAt;
+  final int durationSec;
+
+  /// 同一被控端内 callId 唯一；跨设备归并必须带 hostId。
+  String get key => '$hostId\u0000$callId';
+
+  /// 解析协议记录；缺 callId 时返回 null（调用方跳过该条）。
+  static CallLogEntry? fromWire(Map<String, Object?> j, {String hostId = ''}) {
+    final callId = ((j['callId'] as String?) ?? '').trim();
+    if (callId.isEmpty) return null;
+    final startedAtMs = (j['startedAt'] as num?)?.toInt() ?? 0;
+    final duration = (j['durationSec'] as num?)?.toInt() ?? 0;
+    return CallLogEntry(
+      callId: callId,
+      hostId: hostId.isNotEmpty ? hostId : ((j['hostId'] as String?) ?? ''),
+      profileId: ((j['profileId'] as String?) ?? '').trim(),
+      number: ((j['number'] as String?) ?? '').trim(),
+      direction: CallLogDirectionX.fromWire(j['direction']),
+      startedAt: DateTime.fromMillisecondsSinceEpoch(startedAtMs < 0 ? 0 : startedAtMs),
+      durationSec: duration < 0 ? 0 : duration,
+    );
+  }
 }
 
 class AuthorizedDevice {
@@ -1105,6 +1277,8 @@ class HostSnapshot {
     this.lastSimSwitchAt,
     this.lastSimSwitchMessage,
     this.activationMessage,
+    this.storageTotalBytes = 0,
+    this.storageFreeBytes = 0,
   });
 
   final String hostId;
@@ -1127,6 +1301,22 @@ class HostSnapshot {
   final DateTime? lastSimSwitchAt;
   final String? lastSimSwitchMessage;
   final String? activationMessage;
+
+  /// 本机内部存储总量（字节）。0 表示未知（未取到 / 旧原生层未上报）。
+  final int storageTotalBytes;
+
+  /// 本机内部存储可用量（字节）。[storageTotalBytes] 为 0 时无意义。
+  final int storageFreeBytes;
+
+  /// 是否拿到了可展示的存储信息。
+  bool get hasStorage => storageTotalBytes > 0;
+
+  /// 已用字节数；总量未知或数据异常时返回 0。
+  int get storageUsedBytes {
+    if (storageTotalBytes <= 0) return 0;
+    final used = storageTotalBytes - storageFreeBytes;
+    return used < 0 ? 0 : used;
+  }
 
   /// 公开 API 模式同样允许开启托管，只是能力受限（没有通话语音与切卡）。
   bool get canHost => activation.canHost && hosting;
@@ -1187,6 +1377,8 @@ class HostSnapshot {
     DateTime? lastSimSwitchAt,
     String? lastSimSwitchMessage,
     String? activationMessage,
+    int? storageTotalBytes,
+    int? storageFreeBytes,
   }) {
     return HostSnapshot(
       hostId: hostId ?? this.hostId,
@@ -1210,6 +1402,8 @@ class HostSnapshot {
       lastSimSwitchAt: lastSimSwitchAt ?? this.lastSimSwitchAt,
       lastSimSwitchMessage: lastSimSwitchMessage ?? this.lastSimSwitchMessage,
       activationMessage: activationMessage ?? this.activationMessage,
+      storageTotalBytes: storageTotalBytes ?? this.storageTotalBytes,
+      storageFreeBytes: storageFreeBytes ?? this.storageFreeBytes,
     );
   }
 }

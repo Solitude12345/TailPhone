@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_providers.dart';
 import '../domain/models.dart';
 import '../domain/tailphone_controller.dart';
+import '../l10n/l10n.dart';
 import '../shared/brand.dart';
 import '../shared/components.dart';
 import '../theme/app_theme.dart';
@@ -171,6 +172,8 @@ class HostOverviewPage extends ConsumerWidget {
               _TailnetCard(controller: controller),
               const SizedBox(height: 16),
               _QuickStats(controller: controller),
+              const SizedBox(height: 16),
+              _StorageCard(host: host),
               const SizedBox(height: 16),
               _SubscriptionsCard(controller: controller),
               if (!capable || !hosting) ...[
@@ -548,6 +551,48 @@ class _QuickStats extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// 本机内部存储的一行摘要。
+///
+/// 存储是可选的诊断信息：原生层取不到（老版本 / 无权限）时显示「— · 未知」，
+/// 绝不显示 0 B —— 那会让用户以为手机真的存满了。
+class _StorageCard extends StatelessWidget {
+  const _StorageCard({required this.host});
+
+  final HostSnapshot host;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.tp;
+    return TpCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Row(
+        children: [
+          Icon(Icons.storage_rounded, size: 18, color: c.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TpText('存储', style: context.texts.titleSmall?.copyWith(fontSize: 13.5)),
+          ),
+          const SizedBox(width: 10),
+          TpText(
+            host.hasStorage
+                ? tr('已用 {0} / 共 {1}', [
+                    formatBytes(host.storageUsedBytes),
+                    formatBytes(host.storageTotalBytes),
+                  ])
+                : '— · ${tr('未知')}',
+            style: context.texts.bodySmall?.copyWith(
+              color: host.hasStorage ? c.ink : c.inkMuted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

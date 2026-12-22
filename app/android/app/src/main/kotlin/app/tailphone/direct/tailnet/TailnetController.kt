@@ -37,7 +37,15 @@ class TailnetController private constructor(context: Context) {
         }
         return try {
             val status = if (refresh) activeDriver.status(nodeName) else loadPersisted(nodeName, activeDriver.id)
-            val sanitized = status.copy(bridgeAvailable = true, driverId = activeDriver.id)
+            // 身份保护等级/失败原因由驱动如实提供；这里显式透传，不做 runCatching 吞异常式的「美化」。
+            val sanitized = status.copy(
+                bridgeAvailable = true,
+                driverId = activeDriver.id,
+                identityProtection = activeDriver.identityProtection
+                    ?: DeviceIdentityStore.PROTECTION_UNAVAILABLE,
+                identityError = activeDriver.identityError,
+                identityMigrationIncomplete = activeDriver.identityMigrationIncomplete,
+            )
             save(sanitized)
             // nodeHandle 必须一并回传：进程重启后 Dart 侧只有拿到它才能重建控制面/媒体适配器，
             // 而且这条路径只 ensureNode + 读状态，不会像 join 那样触发交互式登录（那会强制
@@ -86,7 +94,15 @@ class TailnetController private constructor(context: Context) {
             )
         }
         return try {
-            val status = activeDriver.join(nodeName, authKey).copy(bridgeAvailable = true, driverId = activeDriver.id)
+            val status = activeDriver.join(nodeName, authKey).copy(
+                bridgeAvailable = true,
+                driverId = activeDriver.id,
+                // 入网后驱动必然已解析过设备身份，这里能拿到真实保护等级。
+                identityProtection = activeDriver.identityProtection
+                    ?: DeviceIdentityStore.PROTECTION_UNAVAILABLE,
+                identityError = activeDriver.identityError,
+                identityMigrationIncomplete = activeDriver.identityMigrationIncomplete,
+            )
             save(status)
             notifyController()
             // nodeHandle 必须回传给 Dart：控制面、媒体适配器和状态轮询都靠它定位节点。
@@ -202,6 +218,11 @@ class TailnetController private constructor(context: Context) {
         message = prefs.getString(KEY_MESSAGE, null) ?: "",
         bridgeAvailable = true,
         driverId = driverId,
+        // 缓存路径不主动问驱动，避免在这里触发一次可能阻塞的节点启动；
+        // statusMap 会用驱动当前值覆盖它。
+        identityProtection = null,
+        identityError = null,
+        identityMigrationIncomplete = false,
     )
 
     private fun notifyController() {

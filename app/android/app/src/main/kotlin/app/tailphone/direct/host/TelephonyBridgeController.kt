@@ -334,7 +334,7 @@ class TelephonyBridgeController(private val context: Context, private val main: 
 
     companion object {
         val ALLOWED_OPS = setOf(
-            "status", "history", "send", "dial", "answer", "hangup", "switch_profile",
+            "status", "history", "call_log", "send", "dial", "answer", "hangup", "switch_profile",
             "media_prepare", "media_start", "media_stop",
             // 远程控制：只经特权桥透传到 :privileged 的 RemoteControlCore；公开 API 后端不实现。
             "remote_begin", "remote_frame", "remote_input", "remote_end",

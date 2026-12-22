@@ -1120,6 +1120,24 @@ String formatDayLabel(DateTime time, {DateTime? now}) {
   return tr('{0} 年 {1} 月 {2} 日', [time.year, time.month, time.day]);
 }
 
+/// 存储容量的人类可读文案（KB/MB/GB，保留 1 位小数）。
+///
+/// 只用于展示：调用方必须先确认总量已知（> 0）。未知值绝不经过这里，
+/// 否则会把「未知」渲染成「0 B」——那是在编造一个不存在的读数。
+/// 用 1024 进制并沿用系统惯例的 KB/MB/GB 后缀（与 Android 设置页一致）。
+String formatBytes(int bytes) {
+  if (bytes < 0) return '—';
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
+  var value = bytes / 1024;
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(1)} ${units[unit]}';
+}
+
 void showActionSheet(
   BuildContext context, {
   required String title,

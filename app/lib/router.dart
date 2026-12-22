@@ -24,6 +24,8 @@ import 'host/host_lines_page.dart';
 import 'host/host_overview_page.dart';
 import 'host/host_shell.dart';
 import 'onboarding/welcome_page.dart';
+import 'settings/about_page.dart';
+import 'settings/help_page.dart';
 import 'settings/role_switch_page.dart';
 import 'settings/settings_page.dart';
 import 'tailnet/tailnet_page.dart';
@@ -38,6 +40,14 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/', builder: (context, state) => const WelcomePage()),
       GoRoute(path: '/tailnet', builder: (context, state) => const TailnetPage()),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsPage()),
+      GoRoute(
+        path: '/settings/about',
+        builder: (context, state) => const AboutPage(),
+      ),
+      GoRoute(
+        path: '/settings/help',
+        builder: (context, state) => const HelpPage(),
+      ),
       GoRoute(
         path: '/role-switch',
         builder: (context, state) {
@@ -153,7 +163,7 @@ String? _redirect(TailPhoneController controller, Uri uri) {
   final home = role == DeviceRole.client ? '/client/devices' : '/host/overview';
   final prefix = role == DeviceRole.client ? '/client' : '/host';
   if (path == '/') return controller.tailnetReady ? home : '/tailnet';
-  if (path == '/settings') return null;
+  if (path == '/settings' || path.startsWith('/settings/')) return null;
   if (path == '/tailnet') return controller.tailnetReady ? home : null;
   if (!path.startsWith('$prefix/')) return home;
   if (!controller.tailnetReady) return '/tailnet';

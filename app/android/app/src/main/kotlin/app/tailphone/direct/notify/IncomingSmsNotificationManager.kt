@@ -83,6 +83,9 @@ object IncomingSmsNotificationManager {
             .setContentTitle(TITLE)
             .setContentText(TEXT)
             .setCategory(Notification.CATEGORY_MESSAGE)
+            // PRIVATE（而不是 SECRET）：SECRET 会让安全锁屏完全不显示这条通知，用户以为没收到短信；
+            // 文案本身已经不含号码/正文，所以「锁屏可见但内容为空」才是既隐私又可用的取舍。
+            // 安全锁屏只渲染 publicVersion，非安全锁屏渲染本体，两者文案一致且都不含敏感信息。
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setAutoCancel(true)

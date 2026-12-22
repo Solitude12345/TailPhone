@@ -23,6 +23,8 @@ enum class LockUiState {
  *  - 屏幕关闭立即锁定（不等 60s）。
  *  - 有效的一次性 answer grant 可从 LOCKED 进入 ANSWERING；confirm 后才显示 Flutter；
  *    超时/离开页面/取消失败都会回到 LOCKED（enabled 时）。
+ *  - **钥匙串门控**：confirmAnswer 只有在设备已解锁（isKeyguardLocked == false）时才解除锁定；
+ *    锁屏状态下从通知接听不会解除应用锁，遮罩保持到设备解锁后再次 confirm。
  */
 class AppLockPolicy(
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
@@ -44,6 +46,13 @@ class AppLockPolicy(
 
     /** 本进程是否已经创建过 MainActivity（冷启动判定用）。 */
     var processAttached: Boolean = false
+        private set
+
+    /**
+     * 只读诊断标志：最近一次 [confirmAnswer] 是否因为设备仍处于锁屏而被拒绝解除应用锁。
+     * 仅用于诊断（不打印号码），**不参与**任何解锁判定。
+     */
+    var answerUnlockBlockedByKeyguard: Boolean = false
         private set
 
     private var answerHostId: String? = null
@@ -131,15 +140,34 @@ class AppLockPolicy(
 
     /**
      * Dart 已接受来电并显示通话页：解除 ANSWERING。
-     * 超时、host/call 不匹配或无 ANSWERING 时返回 false，且不会误解除锁。
+     *
+     * **钥匙串门控**：只有在设备本身已解锁（`KeyguardManager.isKeyguardLocked == false`）时才允许
+     * 把 `locked` 置为 false。锁屏状态下从通知接听**不会**解除应用锁——遮罩与 FlutterView 隐藏
+     * 保持原样（通话照常继续，通知动作仍可挂断），否则任何能点到锁屏通知的人都等于绕过了生物识别。
+     *
+     * @param keyguardLocked 当前系统锁屏状态，由调用方（AppLockManager）查询 KeyguardManager 得到。
+     * @return true 表示已解除锁定；false 表示未解除（超时、标识不匹配、或仍处于锁屏）。
      */
-    fun confirmAnswer(hostId: String, callId: String, now: Long = clock()): Boolean {
+    fun confirmAnswer(
+        hostId: String,
+        callId: String,
+        keyguardLocked: Boolean,
+        now: Long = clock(),
+    ): Boolean {
         if (!answering) return false
         if (answerHostId != hostId || answerCallId != callId) return false
         if (isAnswerExpired(now)) {
             clearAnswer()
             backgroundedAt = null
             locked = enabled
+            return false
+        }
+        if (keyguardLocked) {
+            // 保持 ANSWERING 过渡态与 locked=true：overlay 不撤、FlutterView 继续隐藏，
+            // 但通话不受影响（接听动作已由 NativeCallActionBus 下发）。
+            // 设备解锁后 Dart 会再次调用本方法，届时才真正解除。
+            answerUnlockBlockedByKeyguard = true
+            locked = true
             return false
         }
         clearAnswer()
@@ -191,6 +219,7 @@ class AppLockPolicy(
         answerCallId = null
         answerSessionId = null
         answerStartedAt = 0L
+        answerUnlockBlockedByKeyguard = false
     }
 
     companion object {

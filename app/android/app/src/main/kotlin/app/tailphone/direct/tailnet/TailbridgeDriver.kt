@@ -9,12 +9,71 @@ import java.io.File
  *
  * - 只在普通进程由 [TailnetDrivers.resolve] 反射创建；不会进入 :privileged。
  * - 节点状态目录使用 noBackupFilesDir/tailnet，不参与自动备份；Auth Key 不经过 Kotlin/Dart/SharedPreferences。
- * - 当前使用 AAR 的持久化 Ed25519 软件设备身份（文件 0600，位于应用私有目录）。
- *   AAR 已提供 `Signer` 接口用于后续 Android Keystore 实现，但本机尚无硬件密钥适配，不能宣称已启用 StrongBox/Keystore。
+ * - 设备身份 seed 由 [DeviceIdentityStore] 管理：Android Keystore（AES-256-GCM）加密后存
+ *   SharedPreferences，旧明文 `preview-identity.seed` 会在首次运行时迁移并删除；
+ *   节点用 `Gomobile.startNodeWithSeed*` 启动，**Go 侧不再写任何 seed 文件**。
+ *   保护等级（`keystore` / `software-file` / `unavailable`）通过 [identityProtection] 如实上报，
+ *   失败原因通过 [identityError] 一并带出（不再把故障吞成 null 让界面显示「未知」）。
  * - 调用由 TailnetController 同步串行化；MethodChannel 在专用后台线程上执行这些可能阻塞的操作。
  */
 class TailbridgeDriver : TailnetDriver {
     override val id: String = "gomobile-tsnet"
+
+    /** 首次需要启动节点时创建；身份状态查询会**惰性**创建它，但不会因此生成身份。 */
+    @Volatile
+    private var identityStoreRef: DeviceIdentityStore? = null
+
+    /**
+     * 身份保护等级。**不做 `runCatching{}.getOrNull()`**：那会把「身份损坏/Keystore 失效」
+     * 静默压成 null，界面显示「未知」，而真实情况是身份不可用、节点根本起不来。
+     * 这里显式三态：`keystore` / `software-file` / `unavailable`。
+     * 未解析时走只读探测（[DeviceIdentityStore.peekProtection]），不会创建身份。
+     */
+    override val identityProtection: String?
+        get() = identityStore()?.let { store ->
+            try {
+                store.protection()
+            } catch (_: Throwable) {
+                DeviceIdentityStore.PROTECTION_UNAVAILABLE
+            }
+        }
+
+    /** 身份子系统的失败原因（供诊断），不含 seed/密钥。 */
+    override val identityError: String?
+        get() = identityStore()?.let { store ->
+            try {
+                // protection() 在损坏/Keystore 失效时会抛异常；这里只把异常消息/类型带出。
+                store.protection()
+                // 未解析身份时（例如旧明文还没迁移）也要给出可读原因，而不是 null。
+                store.peekError()
+            } catch (error: Throwable) {
+                error.message ?: error.javaClass.simpleName
+            }
+        }
+
+    override val identityMigrationIncomplete: Boolean
+        get() = identityStore()?.let { store ->
+            try {
+                store.migrationIncomplete()
+            } catch (_: Throwable) {
+                false
+            }
+        } ?: false
+
+    /**
+     * 惰性拿到（必要时创建）身份存储对象。
+     *
+     * 只创建对象、不解析 seed：`DeviceIdentityStore` 的构造与 `protection()` 都是只读的，
+     * 因此 `getTailnetStatus` 不会因为一次诊断查询就在 Tailnet 里注册出一台新设备。
+     */
+    private fun identityStore(): DeviceIdentityStore? {
+        identityStoreRef?.let { return it }
+        val context = TailPhoneApplication.appContext() ?: return null
+        val stateDir = File(context.noBackupFilesDir, "tailnet")
+        val store = DeviceIdentityStore(context, stateDir)
+        identityStoreRef = store
+        return store
+    }
 
     override var nodeHandle: String? = null
         private set
@@ -128,10 +187,15 @@ class TailbridgeDriver : TailnetDriver {
         }
         val name = requested.ifBlank { currentNodeName.ifBlank { "tailphone-node" } }
         // 用户自填的 auth key 只在这里交给 tsnet；留空则走浏览器交互登录。
+        // 设备身份 seed 由 Keystore 保护的存储提供；Go 侧只用它派生根密钥，不再落盘。
+        // 这里（真正启动节点时）才解析 seed：损坏/Keystore 失效会抛异常并中止启动，绝不换身份。
+        val store = identityStore()
+            ?: throw IllegalStateException("TailPhoneApplication 尚未初始化，无法读取设备身份")
+        val seed = store.seedBase64()
         val handle = if (authKey.isBlank()) {
-            Gomobile.startNode(stateDir.absolutePath, name)
+            Gomobile.startNodeWithSeed(stateDir.absolutePath, name, seed)
         } else {
-            Gomobile.startNodeWithAuthKey(stateDir.absolutePath, name, authKey)
+            Gomobile.startNodeWithSeedAndAuthKey(stateDir.absolutePath, name, seed, authKey)
         }
         nodeHandle = handle
         currentNodeName = name

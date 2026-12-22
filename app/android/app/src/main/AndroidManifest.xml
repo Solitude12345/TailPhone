@@ -18,6 +18,9 @@
          也就没有 fullScreenIntent 免验证入口。声明一个用不到的敏感权限只会扩大攻击面。 -->
     <!-- 应用锁使用 platform BiometricPrompt（普通权限，无运行时弹窗）。 -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- 应用内更新：下载 GitHub Releases 的 APK 后交给系统安装器。仅用于更新自身；
+         仍需用户在系统设置里显式允许本应用「安装未知应用」才会真正弹安装界面。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 电话/短信能力（仅被控角色经 ADB 激活后的特权桥使用；运行时按需授权） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -127,6 +130,18 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- 应用内更新：只暴露应用私有缓存目录 cacheDir/updates 下的文件，
+             exported=false 且仅通过 grantUriPermissions 临时授权给系统安装器。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
 
         <!-- 特权进程 app.tailphone.direct:privileged：不初始化 Flutter/节点/数据库 -->
         <service

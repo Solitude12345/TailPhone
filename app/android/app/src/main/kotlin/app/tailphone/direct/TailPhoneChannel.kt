@@ -30,6 +30,7 @@ import app.tailphone.direct.service.HostService
 import app.tailphone.direct.tailnet.ClientControlPlane
 import app.tailphone.direct.tailnet.NetworkMonitor
 import app.tailphone.direct.tailnet.TailnetController
+import app.tailphone.direct.update.AppUpdateManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -519,6 +520,21 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 app.startActivity(intent)
                 linkedMapOf("ok" to true, "opened" to url)
             }
+
+            // ---------------------------------------------------- 应用内更新与关于
+            // 构建信息（版本 / ABI / 缓存目录），供设置页、关于页与更新匹配使用。
+            "getAppInfo" -> AppUpdateManager.appInfo(app)
+
+            // 只安装应用私有更新缓存目录中的 APK；未授权时返回 install_permission_required。
+            "installUpdate" -> AppUpdateManager.install(app, Args.string(args, "path"))
+
+            "openInstallPermissionSettings" -> AppUpdateManager.openInstallPermissionSettings(app)
+
+            // 打开外部 https 链接（项目主页 / 发布页）；非 https 一律拒绝。
+            "openExternalUrl" -> AppUpdateManager.openExternalUrl(
+                app,
+                Args.optionalString(args, "url") ?: "",
+            )
 
             // ---------------------------------------------------- Host 控制面
             "hostStartControl" -> {

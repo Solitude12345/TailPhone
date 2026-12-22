@@ -101,6 +101,24 @@ class TailPhoneController extends ChangeNotifier {
   String? _clientConnectionHostId;
   final Set<String> _smsHistoryCursors = {};
   bool _smsHistoryFetchedAll = false;
+
+  // --------------------------------------------------- 远端系统通话记录（call_log）
+  //
+  // 被控端的系统通话记录只缓存在内存里，按 hostId 分组：它是被控端的隐私数据，
+  // 主控只按需展示，不落盘、不进审计日志。
+  /// 每台被控端已拉取到的系统通话记录（按时间倒序）。
+  final Map<String, List<CallLogEntry>> _remoteCallLog = {};
+  /// 每台被控端下一页的游标；空串表示已翻到底。
+  final Map<String, String> _callLogCursor = {};
+  /// 每台被控端是否还有下一页。
+  final Map<String, bool> _callLogHasMore = {};
+  /// 远端系统通话记录是否可用：权限不足或 op 不支持时置 false，界面静默回退本地记录。
+  bool _callLogRemoteAvailable = false;
+  /// 正在请求中的被控端：防止自动翻页与下拉刷新并发重复请求。
+  final Set<String> _callLogFetching = {};
+  /// 单页条数；与协议 CallLogRequest.limit 的上限（100）一致。
+  static const int _callLogPageSize = 100;
+
   /// 已配对设备的直连信息（主机公钥 / 是否 LAN 式直连 / 地址），用于重启后自动重连。
   final Map<String, Map<String, Object?>> _clientLinks = {};
 
@@ -119,6 +137,9 @@ class TailPhoneController extends ChangeNotifier {
   bool _postNotificationsGranted = false;
   bool _appLockBusy = false;
   bool _appLockRefreshInFlight = false;
+  /// 只读诊断（原生 `AppLockPolicy.answerUnlockBlockedByKeyguard` 的镜像）：
+  /// 最近一次通知内接听是否因为设备仍处于锁屏而没能解除应用锁。
+  bool _answerUnlockBlockedByKeyguard = false;
 
   /// 仅通知内接听的来电：通话结束必须强制回锁并退后台（App 内发起的通话不设）。
   bool _lockAfterCall = false;
@@ -212,7 +233,14 @@ class TailPhoneController extends ChangeNotifier {
       if (isDemo || _role != DeviceRole.client) return;
       if (!_devices.any((d) => d.online)) return;
       unawaited(requestHostState());
-      unawaited(requestSmsHistory(restart: !_smsHistoryFetchedAll));
+      // 定时轮询**绝不** restart。历史上这里写的是 restart: !_smsHistoryFetchedAll，
+      // 结果是：分页链没翻完时每 15 秒就把整个收件箱从第一页重拉一遍（被控端每页
+      // 100 条、逐页跨 Tailnet 往返），大收件箱下等于持续全量重传。
+      // restart 只保留给三类显式路径：用户下拉刷新、角色切换、重连后重新同步。
+      // 翻页未完成时本轮直接跳过，避免打断正在进行的翻页链。
+      if (_smsHistoryFetchedAll) {
+        unawaited(requestSmsHistory());
+      }
     });
   }
 
@@ -323,6 +351,8 @@ class TailPhoneController extends ChangeNotifier {
         _applyControlError(Map<String, Object?>.from(data), argsMap);
       case 'sms_history':
         _applySmsHistory(argsMap, hostId);
+      case 'call_log':
+        _applyCallLog(argsMap, hostId);
       case 'status':
         _applyHostStatus(argsMap, hostId);
       case 'profiles':
@@ -513,6 +543,15 @@ class TailPhoneController extends ChangeNotifier {
     }
   }
 
+  /// 媒体路径文案：**只有真实 ICE 连通**时才断言走了中继。
+  ///
+  /// relay-only 策略在主控端（`media_session.dart` 的 `iceTransportPolicy: 'relay'`），
+  /// 所以主控只提供 relay 候选，媒体必然经过被控端自身的 TURN 中继 + DTLS-SRTP。
+  /// 但被提名的候选对是 relay(主控) ↔ host(被控端，它自己就是中继)，因此**不能**写
+  /// `RELAY/RELAY`——那是错的。ICE 还没连通时更不能凭空断言，统一显示 `—`。
+  static String _mediaPathFor(String iceState) =>
+      iceState == 'connected' ? 'TURN relay · DTLS-SRTP' : '—';
+
   void _applyCallState(Map<String, Object?> args, [String? hostIdArg, String? callIdArg]) {
     // 协议 CallStateArgs 只有 state/direction/profileId/peer/reason；
     // hostId 与 callId 都在信封上（不在 args 里）。
@@ -558,7 +597,7 @@ class TailPhoneController extends ChangeNotifier {
             phase: CallPhase.active,
             connectedAt: current.connectedAt ?? _clock(),
             iceState: 'connected',
-            mediaPath: 'RELAY/RELAY · DTLS-SRTP',
+            mediaPath: _mediaPathFor('connected'),
           );
           unawaited(_media?.setMuted(false) ?? Future<void>.value());
         }
@@ -724,6 +763,57 @@ class TailPhoneController extends ChangeNotifier {
         m.timestamp.difference(at).abs() <= const Duration(minutes: 3));
   }
 
+  /// 处理 Direct v3 `call_log` 响应（CallLogData）。
+  ///
+  /// 逐条解析并跳过不合法记录：协议侧已经按行校验过，这里再兜一层是为了
+  /// 让「一条坏记录」不会毁掉整页展示。同一 callId 只保留一次（下拉刷新
+  /// 会重取第一页）。
+  void _applyCallLog(Map<String, Object?> args, String? hostId) {
+    final device = (hostId != null ? deviceById(hostId) : null) ?? _devices.firstOrNull;
+    if (device == null) return;
+    final rows = args['entries'];
+    if (rows is! List) return;
+    final cached = _remoteCallLog.putIfAbsent(device.hostId, () => <CallLogEntry>[]);
+    var added = 0;
+    for (final row in rows) {
+      if (row is! Map) continue;
+      final entry = CallLogEntry.fromWire(Map<String, Object?>.from(row), hostId: device.hostId);
+      if (entry == null) continue;
+      if (cached.any((existing) => existing.callId == entry.callId)) continue;
+      cached.add(entry);
+      added++;
+    }
+    cached.sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    final previousCursor = _callLogCursor[device.hostId] ?? '';
+    final nextCursor = ((args['nextCursor'] as String?) ?? '').trim();
+    final hasMore = args['hasMore'] == true && nextCursor.isNotEmpty;
+    _callLogCursor[device.hostId] = hasMore ? nextCursor : '';
+    _callLogHasMore[device.hostId] = hasMore;
+    // 能收到响应就说明权限与 op 都可用：即使这一页是空的，也要解除回退。
+    _callLogRemoteAvailable = true;
+    if (added > 0) {
+      _audit('已从 ${device.alias} 同步 $added 条系统通话记录。');
+    }
+    _safeNotify();
+    // 自动翻完剩余页；与短信历史同策略，但只在用户进入记录页后才会被触发。
+    // 游标没有前进说明被控端回的是同一页，继续翻只会死循环，直接停下。
+    if (hasMore && nextCursor != previousCursor) {
+      unawaited(requestCallLog(hostId: device.hostId));
+    }
+  }
+
+  /// 清空远端系统通话记录的全部缓存（角色切换、重新初始化时调用）。
+  ///
+  /// 同时把可用性重置为 false：换角色/重连后必须由被控端的真实响应重新确认，
+  /// 不能让上一轮会话的结论继续决定界面数据源。
+  void _resetCallLogCache() {
+    _remoteCallLog.clear();
+    _callLogCursor.clear();
+    _callLogHasMore.clear();
+    _callLogFetching.clear();
+    _callLogRemoteAvailable = false;
+  }
+
   /// 向被控端请求短信历史（Direct v3 `sms_history`）；响应是异步事件 `sms_history`。
   /// cursor 为上一页的 nextCursor（短信库 _id）；首次/重连时可 restart 自动翻完所有页。
   Future<void> requestSmsHistory({String cursor = '', bool restart = false}) async {
@@ -736,6 +826,111 @@ class TailPhoneController extends ChangeNotifier {
     if (next.isNotEmpty && !_smsHistoryCursors.add(next)) return;
     final args = next.isEmpty ? '{}' : jsonEncode({'cursor': next});
     await _nativeCall('clientSend', {'op': 'sms_history', 'args': args});
+  }
+
+  /// 远端系统通话记录是否可用。
+  ///
+  /// 只要被控端授予了 `call.log` 且实现了 `call_log`，这里就是 true；
+  /// 权限不足或 op 不支持时静默置 false，界面回退到本地会话记录。
+  bool get callLogRemoteAvailable => _callLogRemoteAvailable;
+
+  /// 全部已缓存的远端系统通话记录（按时间倒序）。
+  List<CallLogEntry> get remoteCallLog {
+    final merged = <CallLogEntry>[];
+    for (final entries in _remoteCallLog.values) {
+      merged.addAll(entries);
+    }
+    merged.sort((a, b) => b.startedAt.compareTo(a.startedAt));
+    return List.unmodifiable(merged);
+  }
+
+  /// 指定被控端的远端系统通话记录。
+  List<CallLogEntry> remoteCallLogFor(String hostId) =>
+      List.unmodifiable(_remoteCallLog[hostId] ?? const <CallLogEntry>[]);
+
+  /// 向被控端请求系统通话记录（Direct v3 `call_log`）。
+  ///
+  /// 响应是异步控制事件 `call_log`（见 [_applyCallLog]），因此本方法只负责
+  /// 发请求与维护游标。`hostId` 为空时使用当前唯一/首台设备，与状态事件同策略。
+  ///
+  /// 权限不足（`permission_denied`）或 op 不支持（`op_not_allowed` /
+  /// `unsupported_operation`）属于**预期内的降级**：不弹错误，只把
+  /// [_callLogRemoteAvailable] 置 false，让界面回退到本地会话记录。
+  Future<CommandResult> requestCallLog({String? hostId, bool restart = false}) async {
+    if (isDemo) {
+      return const CommandResult.blocked('demo_mode', '预览模式没有真实的系统通话记录。');
+    }
+    if (_role != DeviceRole.client) {
+      return const CommandResult.blocked('not_client', '只有主控可以读取被控端的系统通话记录。');
+    }
+    final device = (hostId != null ? deviceById(hostId) : null) ?? _devices.firstOrNull;
+    if (device == null) {
+      return const CommandResult.blocked('not_found', '尚未连接被控手机。');
+    }
+    if (!device.reachable) {
+      return const CommandResult.blocked('host_offline', '被控手机当前离线，无法读取系统通话记录。');
+    }
+    // **不**用本机缓存的权限集合做前置拦截：设备权限快照只在配对时写入，升级前
+    // 已配对的主控本地没有 call.log，用它拦截会导致即使被控端后来补授了权限也
+    // 永远不发命令、永远回退本地记录。权限的权威来源是被控端：直接发请求，
+    // 由 UNAUTHORIZED / permission_denied 之类的真实响应决定是否降级（见下方分支）。
+    if (_callLogFetching.contains(device.hostId)) {
+      // 已有一次请求在途（自动翻页或下拉刷新）：直接复用，不再发第二条命令。
+      return const CommandResult.ok();
+    }
+    if (restart) {
+      _remoteCallLog.remove(device.hostId);
+      _callLogCursor.remove(device.hostId);
+      _callLogHasMore.remove(device.hostId);
+    }
+    final cursor = _callLogCursor[device.hostId] ?? '';
+    if (!restart && cursor.isEmpty && (_remoteCallLog[device.hostId]?.isNotEmpty ?? false)) {
+      // 已经翻到底且缓存非空：增量轮询没有新页可拉，直接返回。
+      return const CommandResult.ok();
+    }
+    final args = <String, Object?>{'limit': _callLogPageSize};
+    if (cursor.isNotEmpty) args['cursor'] = cursor;
+    _callLogFetching.add(device.hostId);
+    try {
+      final native = await _nativeCall('clientSend', {
+        'op': 'call_log',
+        'args': jsonEncode(args),
+      });
+      if (native == null) {
+        // 原生桥不可用（老版本 APK / 预览桥）：按不可用降级，不打扰用户。
+        _callLogRemoteAvailable = false;
+        return const CommandResult.ok();
+      }
+      if (native['ok'] != true) {
+        final code = _normalizeNativeCode(native['code']) ?? 'call_log_failed';
+        if (_isCallLogUnavailableCode(code)) {
+          _callLogRemoteAvailable = false;
+          return const CommandResult.ok();
+        }
+        return CommandResult.blocked(
+          code,
+          _nonEmptyNativeMessage(native['message']) ?? '无法读取系统通话记录。',
+        );
+      }
+      return const CommandResult.ok();
+    } finally {
+      _callLogFetching.remove(device.hostId);
+    }
+  }
+
+  /// 这些错误码表示「被控端暂时提供不了系统通话记录」，属于可降级状态。
+  static bool _isCallLogUnavailableCode(String code) {
+    switch (code.toUpperCase()) {
+      case 'PERMISSION_DENIED':
+      case 'UNAUTHORIZED':
+      case 'OP_NOT_ALLOWED':
+      case 'UNSUPPORTED_OPERATION':
+      case 'HANDLER_UNAVAILABLE':
+      case 'UNSUPPORTED':
+        return true;
+      default:
+        return false;
+    }
   }
 
   /// 向被控端请求真实状态（电量/网络）与 SIM 列表，替换配对时的占位数据。
@@ -835,6 +1030,8 @@ class TailPhoneController extends ChangeNotifier {
     final network = ((args['network'] as String?) ?? '').trim();
     final model = ((args['deviceModel'] as String?) ?? '').trim();
     final os = ((args['deviceOs'] as String?) ?? '').trim();
+    // 存储是可选的诊断信息：总量为 0（老被控端未上报）时保持未知，绝不显示 0 B。
+    final storage = _parseStorage(args['storageTotalBytes'], args['storageFreeBytes']);
     // host TURN（relay-only）凭据：三字段齐全才保存，任一缺失/为空就清掉旧值。
     final turnUrl = ((args['turnUrl'] as String?) ?? '').trim();
     final turnUsername = (args['turnUsername'] as String?) ?? '';
@@ -854,9 +1051,60 @@ class TailPhoneController extends ChangeNotifier {
       networkLabel: network.isEmpty ? device.networkLabel : network,
       model: model.isEmpty ? device.model : model,
       osVersion: os.isEmpty ? device.osVersion : os,
+      storageTotalBytes: storage?.$1 ?? device.storageTotalBytes,
+      storageFreeBytes: storage?.$2 ?? device.storageFreeBytes,
       lastSeen: _clock(),
     ));
     _safeNotify();
+  }
+
+  /// 解析存储读数；不合法（缺失、负值、可用量超过总量）时返回 null，
+  /// 由调用方保留上一个已知值。
+  ///
+  /// 协议侧已经校验过，这里再兜一层是为了让「老被控端不上报」「读数异常」
+  /// 都落回「未知 / 上次已知」，而不是把 0 当成真实容量显示出来。
+  static (int, int)? _parseStorage(Object? totalRaw, Object? freeRaw) {
+    final total = (totalRaw as num?)?.toInt() ?? 0;
+    final free = (freeRaw as num?)?.toInt() ?? 0;
+    if (total <= 0 || free < 0 || free > total) return null;
+    return (total, free);
+  }
+
+  /// 节点私钥的保护方式：`keystore` / `software-file` / `unavailable`。
+  ///
+  /// 原生返回其它取值时返回空串（尚未探测）：界面显示「未知」，不能替原生猜一个
+  /// 更安全的值。三态必须严格区分——`unavailable` 是**已确认的故障**（旧明文身份
+  /// 尚未迁移、或 Keystore 密文解不开），与「没探测」是两回事。
+  static String _parseIdentityProtection(Object? raw) {
+    final value = (raw is String ? raw : '').trim().toLowerCase();
+    if (value == 'keystore' || value == 'software-file' || value == 'unavailable') {
+      return value;
+    }
+    return '';
+  }
+
+  /// 身份保护失败原因。原生只回固定文案或异常消息（无 seed、无路径）；
+  /// 这里再截断一次，避免异常消息把诊断页刷屏。
+  static String _parseIdentityError(Object? raw) {
+    final value = raw is String ? raw.trim() : '';
+    if (value.length <= 200) return value;
+    return '${value.substring(0, 200)}…';
+  }
+
+  /// 把原生 `getTailnetStatus` 里的身份保护字段写进 [TailnetStatus]。
+  ///
+  /// 三个字段必须一起处理：只更新「保护方式」而丢掉 `identityError` /
+  /// `identityMigrationIncomplete`，诊断页就会把「身份不可用」显示成一个没有原因的
+  /// 状态，用户无从判断该不该处理。
+  static TailnetStatus _withIdentityFields(
+    TailnetStatus status,
+    Map<String, Object?> native,
+  ) {
+    return status.copyWith(
+      identityProtection: _parseIdentityProtection(native['identityProtection']),
+      identityError: _parseIdentityError(native['identityError']),
+      identityMigrationIncomplete: native['identityMigrationIncomplete'] == true,
+    );
   }
 
   void _applyHostProfiles(Map<String, Object?> args, String? hostId) {
@@ -910,6 +1158,9 @@ class TailPhoneController extends ChangeNotifier {
         PermissionScope.dial => 'call.control',
         PermissionScope.callAudio => 'media',
         PermissionScope.callControl => 'call.control',
+        // 系统通话记录：Go 侧 PermCallLog = "call.log"，与 screen.control 同策略，
+        // 绝不进默认授予集合，必须由用户在被控端显式开启。
+        PermissionScope.callLog => 'call.log',
         PermissionScope.profileSwitch => 'profile.switch',
         // 远程控制（屏幕 + 输入）：Go 侧权限白名单里的 screen.control。
         PermissionScope.remoteControl => 'screen.control',
@@ -923,6 +1174,7 @@ class TailPhoneController extends ChangeNotifier {
         'call.dial' => PermissionScope.dial,
         'call.audio' || 'media' => PermissionScope.callAudio,
         'call.control' => PermissionScope.callControl,
+        'call.log' => PermissionScope.callLog,
         'sim.switch' || 'profile.switch' => PermissionScope.profileSwitch,
         'screen.control' || 'screen.capture' => PermissionScope.remoteControl,
         _ => null,
@@ -930,7 +1182,8 @@ class TailPhoneController extends ChangeNotifier {
 
   /// 新主控配对时默认申请的权限。读取设备状态与 SIM 资料是设备卡、号码页和
   /// 收件箱正常工作的前提；不把切卡（profile.switch）默认授予，需另行授权。
-  /// 远程控制（screen.control）同样不进默认集合，必须由用户在被控端显式开启。
+  /// 远程控制（screen.control）与系统通话记录（call.log）同样不进默认集合，
+  /// 必须由用户在被控端显式开启。
   static const Set<PermissionScope> defaultControllerPermissions = {
     PermissionScope.smsRead,
     PermissionScope.smsSend,
@@ -999,6 +1252,9 @@ class TailPhoneController extends ChangeNotifier {
   bool get postNotificationsGranted => _postNotificationsGranted;
   bool get appLockBusy => _appLockBusy;
 
+  /// 只读诊断：最近一次通知内接听是否因为设备仍锁屏而未能解除应用锁。
+  bool get answerUnlockBlockedByKeyguard => _answerUnlockBlockedByKeyguard;
+
   /// Dart 防御纵深：通知内接听的通话结束、原生回锁/退后台期间全屏不透明遮罩。
   bool get endingCover => _endingCover;
 
@@ -1049,6 +1305,11 @@ class TailPhoneController extends ChangeNotifier {
     }
     if (result.containsKey('postNotificationsGranted')) {
       _postNotificationsGranted = result['postNotificationsGranted'] == true;
+    }
+    // 只读诊断：最近一次 confirmCallUiShown 是否因为设备仍锁屏而被拒绝解锁。
+    // 只用于设置页提示，不参与任何判定。
+    if (result.containsKey('answerUnlockBlockedByKeyguard')) {
+      _answerUnlockBlockedByKeyguard = result['answerUnlockBlockedByKeyguard'] == true;
     }
   }
 
@@ -1416,8 +1677,30 @@ class TailPhoneController extends ChangeNotifier {
     }
     if (result != null && result['ok'] == true) {
       _clearNotificationAnswerUiState();
+      // 原生在解除成功时会清掉 answerUnlockBlockedByKeyguard；这里立刻回读一次，
+      // 设置页那条「上次因锁屏未解锁」的提示才会随成功确认一起消失。
+      unawaited(refreshAppLockStatus());
       _safeNotify();
       return true;
+    }
+    if (_normalizeNativeCode(result?['code']) == 'keyguard_locked') {
+      // 契约 §7 的 fail-closed 设计：设备仍处于锁屏时原生**拒绝**解除应用锁
+      // （返回 keyguard_locked，遮罩与 FlutterView 隐藏保持不变）。这不是失败，
+      // 而是「还不到时候」：通话与通知接听状态全部保留，等设备解锁、App 回到
+      // 前台时再由 [onAppResumed] 重新确认一次。
+      //
+      // 这里**不能**调用 _cancelCallExemption()：那会让原生立即回锁并弹一次
+      // 生物识别，用户解锁后只能手动点遮罩。也不推进 _notificationAnswerSequence，
+      // 否则重试会因为没有待确认状态而失效。
+      //
+      // Dart 侧的 20 秒定时器同样要停掉：它镜像的是原生 answer TTL，而锁屏
+      // 期间用户根本无法操作界面；原生侧 `isAnswerExpired()` 仍会在 TTL 到点后
+      // 自行回锁，fail-closed 兜底不受影响。
+      _notificationAnswerTimer?.cancel();
+      _notificationAnswerTimer = null;
+      _audit('设备仍处于锁屏，解锁后将自动进入通话界面。');
+      _safeNotify();
+      return false;
     }
     _notificationAnswerSequence++;
     await _cancelCallExemption();
@@ -1491,6 +1774,12 @@ class TailPhoneController extends ChangeNotifier {
       _endingCover = false;
       _lockAfterCall = false;
       _safeNotify();
+    }
+    // 锁屏期间原生会以 keyguard_locked 拒绝解除应用锁；设备解锁、App 回到前台后
+    // 自动再确认一次，用户不必手动点遮罩。必须在 consumePendingCallAction 之前：
+    // 刚推来的新接听动作还没有 _notificationAnswerHostId，那条路径由通话页首帧确认。
+    if (!_disposed && _notificationAnswerHostId != null && _activeCall != null) {
+      await confirmCallUiShownForActiveCall();
     }
     await consumePendingCallAction();
   }
@@ -1577,6 +1866,7 @@ class TailPhoneController extends ChangeNotifier {
       _voiceIceByHost.clear();
       _messages = [];
       _callHistory = [];
+      _resetCallLogCache();
       _incomingCalls = [];
       _unread = {};
       _activeCall = null;
@@ -1749,9 +2039,12 @@ class TailPhoneController extends ChangeNotifier {
     final phase = _parseTailnetPhase(settled['state'] as String?);
     if (phase == TailnetPhase.online) {
       final ip = settled['nodeIp'] as String? ?? _tailnet.nodeIp;
-      _tailnet = _tailnet.copyWith(
-        nodeIp: ip,
-        message: '节点身份已恢复并回到在线。',
+      _tailnet = _withIdentityFields(
+        _tailnet.copyWith(
+          nodeIp: ip,
+          message: '节点身份已恢复并回到在线。',
+        ),
+        settled,
       );
       _host = _host?.copyWith(
         nodeIp: ip ?? _host?.nodeIp ?? '',
@@ -1766,12 +2059,15 @@ class TailPhoneController extends ChangeNotifier {
       _tailnet = _tailnet.copyWith(message: '节点身份已恢复，正在重连 Tailnet。');
       return;
     }
-    _tailnet = TailnetStatus(
-      phase: phase == TailnetPhase.error ? TailnetPhase.error : TailnetPhase.awaitingAuthorization,
-      nodeName: nodeName,
-      nodeIp: settled['nodeIp'] as String?,
-      authUrl: authUrl,
-      message: (settled['message'] as String?) ?? '节点身份已恢复，正在等待 Tailnet 授权。',
+    _tailnet = _withIdentityFields(
+      TailnetStatus(
+        phase: phase == TailnetPhase.error ? TailnetPhase.error : TailnetPhase.awaitingAuthorization,
+        nodeName: nodeName,
+        nodeIp: settled['nodeIp'] as String?,
+        authUrl: authUrl,
+        message: (settled['message'] as String?) ?? '节点身份已恢复，正在等待 Tailnet 授权。',
+      ),
+      settled,
     );
     await _persistTailnet();
   }
@@ -1853,6 +2149,7 @@ class TailPhoneController extends ChangeNotifier {
         _devices = [];
         _messages = [];
         _callHistory = [];
+        _resetCallLogCache();
         _incomingCalls = [];
         _unread = {};
       }
@@ -2075,13 +2372,16 @@ class TailPhoneController extends ChangeNotifier {
     if (native != null && native['ok'] != false) {
       _nativeNodeHandle = native['nodeHandle'] as String? ?? _nativeNodeHandle;
       final phase = _parseTailnetPhase(native['state'] as String?);
-      _tailnet = TailnetStatus(
-        phase: phase,
-        nodeName: name,
-        nodeIp: native['nodeIp'] as String?,
-        authUrl: native['authUrl'] as String?,
-        message: (native['message'] as String?) ??
-            (phase == TailnetPhase.online ? 'Tailnet 节点已在线。' : '请先在系统浏览器完成 Tailnet 登录，再返回确认。'),
+      _tailnet = _withIdentityFields(
+        TailnetStatus(
+          phase: phase,
+          nodeName: name,
+          nodeIp: native['nodeIp'] as String?,
+          authUrl: native['authUrl'] as String?,
+          message: (native['message'] as String?) ??
+              (phase == TailnetPhase.online ? 'Tailnet 节点已在线。' : '请先在系统浏览器完成 Tailnet 登录，再返回确认。'),
+        ),
+        native,
       );
       if (phase == TailnetPhase.online) {
         await store.setString('tp.tailnet', jsonEncode({
@@ -2167,12 +2467,15 @@ class TailPhoneController extends ChangeNotifier {
       final nodeIp = native['nodeIp'] as String?;
       final message = (native['message'] as String?) ??
           (phase == TailnetPhase.online ? '节点在线，身份已持久化。' : '节点尚未完成授权，请在浏览器登录并等待设备批准。');
-      _tailnet = TailnetStatus(
-        phase: phase,
-        nodeName: nodeName,
-        nodeIp: nodeIp,
-        authUrl: native['authUrl'] as String?,
-        message: message,
+      _tailnet = _withIdentityFields(
+        TailnetStatus(
+          phase: phase,
+          nodeName: nodeName,
+          nodeIp: nodeIp,
+          authUrl: native['authUrl'] as String?,
+          message: message,
+        ),
+        native,
       );
       if (phase == TailnetPhase.online) {
         await _persistTailnet();
@@ -2421,6 +2724,10 @@ class TailPhoneController extends ChangeNotifier {
     _persistDevices();
     _messages.removeWhere((m) => m.hostId == hostId);
     _callHistory.removeWhere((r) => r.hostId == hostId);
+    // 撤销授权后不能再保留这台设备的系统通话记录缓存：它是被控端隐私数据。
+    _remoteCallLog.remove(hostId);
+    _callLogCursor.remove(hostId);
+    _callLogHasMore.remove(hostId);
     _unread.removeWhere((key, _) => key.startsWith('$hostId\u0000'));
     _drafts.removeWhere((_, draft) => draft.hostId == hostId);
     // 撤销的正好是当前连着的那台：原生控制面是单例单连接，不主动断开的话
@@ -2518,7 +2825,12 @@ class TailPhoneController extends ChangeNotifier {
         'address': addr,
         'pairingToken': secret,
         'lanOnly': lanOnly,
-        'permissions': const <String>['sms.read', 'sms.send', 'call.dial', 'call.audio', 'call.control'],
+        // 申请权限必须用 Go 白名单里的合法名字。这里**不能**手写列表：以前写死的
+        // `call.dial` / `call.audio` 都不是合法权限名（拨号与接听挂断都归
+        // call.control，通话语音归 media），而 Go 的 PairingRegistry.Approve 会以
+        // `unknown permission` 拒绝整次批准。改为从默认集合推导，顺带去重
+        // （dial 与 callControl 映射到同一个 call.control）。
+        'permissions': defaultControllerPermissions.map(_wirePermission).toSet().toList(),
       });
       if (native == null || native['ok'] == false) {
         return CommandResult.blocked(
@@ -2835,7 +3147,7 @@ class TailPhoneController extends ChangeNotifier {
       muted: false,
       audioRoute: AudioRoute.earpiece,
       iceState: 'checking',
-      mediaPath: '本地 TURN · 发送静音帧，等待 DTLS',
+      mediaPath: _mediaPathFor('checking'),
     );
     // 同步段内完成音频占用权和来电移除，两个并发接听只有一个能走到这里。
     _activeCall = reserved;
@@ -2879,7 +3191,7 @@ class TailPhoneController extends ChangeNotifier {
           await media.close();
           _activeCall = _activeCall?.copyWith(
             iceState: 'unavailable',
-            mediaPath: '仅蜂窝通话（无语音通道）',
+            mediaPath: _mediaPathFor('unavailable'),
           );
           _audit('语音媒体通道未能建立；本次仅完成蜂窝接听，主控端无通话语音。');
         }
@@ -2899,7 +3211,7 @@ class TailPhoneController extends ChangeNotifier {
       phase: CallPhase.active,
       connectedAt: _clock(),
       iceState: mediaReady ? 'connected' : 'unavailable',
-      mediaPath: mediaReady ? 'RELAY/RELAY · DTLS-SRTP' : '仅蜂窝通话（无语音通道）',
+      mediaPath: _mediaPathFor(mediaReady ? 'connected' : 'unavailable'),
     );
     _activeCall = connected;
     await _native.invoke('setCallAudio', {'muted': false, 'speakerOn': false});
@@ -2992,7 +3304,7 @@ class TailPhoneController extends ChangeNotifier {
       muted: false,
       audioRoute: AudioRoute.earpiece,
       iceState: mediaReady ? 'checking' : 'unavailable',
-      mediaPath: mediaReady ? '本地 TURN · 准备静音媒体' : '仅蜂窝通话（无语音通道）',
+      mediaPath: _mediaPathFor(mediaReady ? 'checking' : 'unavailable'),
     );
     await _native.invoke('setCallAudio', {'muted': true, 'speakerOn': false});
     _audit('通过 ${device.alias} · ${sim.label} 拨打 ${contactNameFor(cleaned)}；接通前不传真人声音。');
@@ -3007,7 +3319,7 @@ class TailPhoneController extends ChangeNotifier {
       phase: CallPhase.active,
       connectedAt: _clock(),
       iceState: mediaReady ? 'connected' : 'unavailable',
-      mediaPath: mediaReady ? 'RELAY/RELAY · DTLS-SRTP' : '仅蜂窝通话（无语音通道）',
+      mediaPath: _mediaPathFor(mediaReady ? 'connected' : 'unavailable'),
     );
     _activeCall = active;
     await _native.invoke('setCallAudio', {'muted': false, 'speakerOn': false});
@@ -3711,6 +4023,8 @@ class TailPhoneController extends ChangeNotifier {
     }
     final model = (result['deviceModel'] as String?)?.trim() ?? '';
     final os = (result['deviceOs'] as String?)?.trim() ?? '';
+    // 本机存储同样是可选信息：老原生层不返回时保持未知，不显示 0 B。
+    final storage = _parseStorage(status['storageTotalBytes'], status['storageFreeBytes']);
     final battery = status['battery'];
     int? batteryLevel;
     bool? charging;
@@ -3728,6 +4042,8 @@ class TailPhoneController extends ChangeNotifier {
       nodeIp: (_tailnet.nodeIp ?? '').isNotEmpty ? _tailnet.nodeIp : host.nodeIp,
       nodeName: _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : host.nodeName,
       nodeId: host.nodeId,
+      storageTotalBytes: storage?.$1 ?? host.storageTotalBytes,
+      storageFreeBytes: storage?.$2 ?? host.storageFreeBytes,
     );
     _safeNotify();
     if (sims.isEmpty) {
@@ -3958,7 +4274,10 @@ class TailPhoneController extends ChangeNotifier {
           '尚未获得电话能力，请先完成公开 API 授权或特权激活。',
         );
       }
-      if (!tailnetOnline) {
+      // 局域网直连模式（lanOnly）不需要内置 tsnet 节点：控制面直接监听 TCP。
+      // 系统 Tailnet 模式仍然要求节点在线，因为 Go 的 StartSystemTailnetListener
+      // 依然监听在 tsnet 节点上。
+      if (!_lanOnly && !tailnetOnline) {
         return const CommandResult.blocked('tailnet_offline', '请先登录内置 Tailnet，再开启远程托管。');
       }
       if (snapshot.switchingSim) {
@@ -4019,7 +4338,9 @@ class TailPhoneController extends ChangeNotifier {
     if (!snapshot.canHost) {
       return const CommandResult.blocked('hosting_off', '请先激活并开启托管，再生成配对二维码。');
     }
-    if (!tailnetOnline || snapshot.nodeIp.isEmpty) {
+    // LAN 模式不依赖 tsnet 节点：地址由原生 hostPairingCode 返回的 QR 载荷提供
+    // （Go 侧已实现 LAN IPv4 + 端口），所以这里只对非 LAN 模式要求节点在线。
+    if (!_lanOnly && (!tailnetOnline || snapshot.nodeIp.isEmpty)) {
       return const CommandResult.blocked('tailnet_offline', 'Tailnet 节点不在线，无法生成有效访问地址。');
     }
     final now = _clock();
@@ -4048,9 +4369,14 @@ class TailPhoneController extends ChangeNotifier {
       }
       final decoded = jsonDecode(payloadRaw) as Map<String, Object?>;
       secret = decoded['secret'] as String? ?? secret;
-      address = (native['address'] as String?)?.trim().isNotEmpty == true
-          ? native['address'] as String
-          : address;
+      final nativeAddress = (native['address'] as String?)?.trim() ?? '';
+      if (nativeAddress.isNotEmpty) {
+        address = nativeAddress;
+      } else if (_lanOnly) {
+        // 局域网直连的地址只能由原生给出（真实 LAN IPv4 + 端口）。Dart 侧自己拼
+        // nodeIp:8443 会得到一个不存在的地址，主控扫码后必然连不上——宁可明确失败。
+        return const CommandResult.blocked('pairing_failed', '局域网直连未返回可用地址，无法生成配对码。');
+      }
       expiresAt = DateTime.fromMillisecondsSinceEpoch(nativeExpiry);
       hostPublicKey = (decoded['pub'] as String?) ?? '';
       transport = (decoded['transport'] as String?) ?? 'tailnet';

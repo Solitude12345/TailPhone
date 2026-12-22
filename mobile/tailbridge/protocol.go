@@ -166,8 +166,12 @@ const (
 	PermSMSRead       Permission = "sms.read"
 	PermSMSSend       Permission = "sms.send"
 	PermCallControl   Permission = "call.control"
-	PermMedia         Permission = "media"
-	PermDiagnostics   Permission = "diagnostics"
+	// PermCallLog allows a paired controller to read the host's system call
+	// log (READ_CALL_LOG). Like screen.control it is deliberately not part of
+	// any default grant: the user must enable it per paired device.
+	PermCallLog     Permission = "call.log"
+	PermMedia       Permission = "media"
+	PermDiagnostics Permission = "diagnostics"
 	// PermScreenControl allows a paired controller to view and drive the
 	// host's screen (remote control). It is deliberately not part of any
 	// default grant: the user must enable it per paired device.
@@ -176,7 +180,7 @@ const (
 
 var allPermissions = []Permission{
 	PermStatusRead, PermProfileRead, PermProfileSwitch, PermSMSRead,
-	PermSMSSend, PermCallControl, PermMedia, PermDiagnostics,
+	PermSMSSend, PermCallControl, PermCallLog, PermMedia, PermDiagnostics,
 	PermScreenControl,
 }
 
@@ -242,7 +246,10 @@ const (
 	OpSMSSend       Op = "sms_send"
 	OpSMSReceived   Op = "sms_received"
 	OpSMSStatus     Op = "sms_status"
-	OpMediaStats    Op = "media_stats"
+	// OpCallLog reads the host's system call log (READ_CALL_LOG). It is a
+	// read-class query like sms_history but gated by its own permission.
+	OpCallLog    Op = "call_log"
+	OpMediaStats Op = "media_stats"
 	// OpRemoteTicket asks the host for a one-time ticket that authorizes one
 	// WebSocket connection to the host's dedicated screen port.
 	OpRemoteTicket Op = "remote_ticket"
@@ -320,6 +327,7 @@ var opTable = map[Op]opSpec{
 	OpSMSSend:       {class: OpClassSideEffect, clientToHost: true, requestID: reqRequired, permission: PermSMSSend},
 	OpSMSReceived:   {class: OpClassEvent, hostToClient: true, seq: true},
 	OpSMSStatus:     {class: OpClassEvent, hostToClient: true, seq: true},
+	OpCallLog:       {class: OpClassRead, clientToHost: true, hostToClient: true, permission: PermCallLog},
 	OpMediaStats:    {class: OpClassMedia, clientToHost: true, hostToClient: true, needSessionID: true, needGen: true, permission: PermDiagnostics},
 	// remote_ticket is a read-class request whose response is the ticket
 	// itself. Like status/profiles it flows in both directions so the host
@@ -570,6 +578,9 @@ func (e Envelope) validateArgs(toClient bool) error {
 		case OpSMSHistory:
 			var a SMSHistoryRequest
 			return decode(&a)
+		case OpCallLog:
+			var a CallLogRequest
+			return decode(&a)
 		case OpSMSSend:
 			var a SMSSendArgs
 			return decode(&a)
@@ -631,6 +642,9 @@ func (e Envelope) validateArgs(toClient bool) error {
 		return decode(&a)
 	case OpSMSHistory:
 		var a SMSHistoryData
+		return decode(&a)
+	case OpCallLog:
+		var a CallLogData
 		return decode(&a)
 	case OpSMSReceived:
 		var a SMSReceivedArgs
@@ -1102,6 +1116,11 @@ type StatusData struct {
 	UpdatedAt      int64  `json:"updatedAt"`
 	DeviceModel    string `json:"deviceModel,omitempty"`
 	DeviceOS       string `json:"deviceOs,omitempty"`
+	// Host storage state. Zero means "unknown / not reported"; when
+	// StorageTotalBytes is zero StorageFreeBytes must also be zero, so an
+	// old host that never sends these fields stays valid.
+	StorageTotalBytes int64 `json:"storageTotalBytes,omitempty"`
+	StorageFreeBytes  int64 `json:"storageFreeBytes,omitempty"`
 	// Host-side TURN relay for the controller's WebRTC stack. Only the
 	// authenticated controller receives these short-lived per-hosting
 	// credentials (over the encrypted Direct v3 channel); they are never
@@ -1129,6 +1148,18 @@ func (a StatusData) validate() error {
 	}
 	if len(a.DeviceOS) > 32 || !plainText(a.DeviceOS, true) {
 		return fieldErr("deviceOs", "invalid deviceOs")
+	}
+	if a.StorageTotalBytes < 0 {
+		return fieldErr("storageTotalBytes", "storageTotalBytes must be non-negative")
+	}
+	if a.StorageFreeBytes < 0 {
+		return fieldErr("storageFreeBytes", "storageFreeBytes must be non-negative")
+	}
+	if a.StorageTotalBytes == 0 && a.StorageFreeBytes != 0 {
+		return fieldErr("storageTotalBytes", "storageFreeBytes requires storageTotalBytes")
+	}
+	if a.StorageTotalBytes > 0 && a.StorageFreeBytes > a.StorageTotalBytes {
+		return fieldErr("storageFreeBytes", "storageFreeBytes must not exceed storageTotalBytes")
 	}
 	if len(a.TurnURL) > 256 || !plainText(a.TurnURL, true) {
 		return fieldErr("turnUrl", "invalid turnUrl")
@@ -1490,6 +1521,95 @@ func (a SMSHistoryData) validate() error {
 	}
 	for _, m := range a.Messages {
 		if err := m.validate(); err != nil {
+			return err
+		}
+	}
+	if len(a.NextCursor) > 128 || !plainText(a.NextCursor, true) {
+		return fieldErr("nextCursor", "invalid nextCursor")
+	}
+	return nil
+}
+
+// CallLogRequest queries the host's system call log. Cursor is the previous
+// page's nextCursor (the raw CallLog _id), so paging stays stable while new
+// calls arrive at the head of the list.
+type CallLogRequest struct {
+	ProfileID string `json:"profileId,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+func (a CallLogRequest) validate() error {
+	if a.ProfileID != "" && !IsValidProfileID(a.ProfileID) {
+		return fieldErr("profileId", "invalid profileId %q", a.ProfileID)
+	}
+	if len(a.Cursor) > 128 || !plainText(a.Cursor, true) {
+		return fieldErr("cursor", "invalid cursor")
+	}
+	if a.Limit < 0 || a.Limit > 100 {
+		return fieldErr("limit", "limit must be 0..100")
+	}
+	return nil
+}
+
+// Call log directions reported by call_log records.
+const (
+	CallLogIncoming = "incoming"
+	CallLogOutgoing = "outgoing"
+	CallLogMissed   = "missed"
+	CallLogRejected = "rejected"
+	CallLogUnknown  = "unknown"
+)
+
+// CallLogRecord is one entry of the host's system call log. Number is omitted
+// when the host could not resolve it; the direction is normalized so the
+// controller never has to know the platform's CallLog.Calls type codes.
+type CallLogRecord struct {
+	CallID      string `json:"callId"`
+	ProfileID   string `json:"profileId"`
+	Number      string `json:"number,omitempty"`
+	Direction   string `json:"direction"`
+	StartedAt   int64  `json:"startedAt"`
+	DurationSec int    `json:"durationSec"`
+}
+
+func (a CallLogRecord) validate() error {
+	if !tokenText(a.CallID) || len(a.CallID) > 64 {
+		return fieldErr("callId", "invalid callId")
+	}
+	if !IsValidProfileID(a.ProfileID) {
+		return fieldErr("profileId", "invalid profileId %q", a.ProfileID)
+	}
+	if a.Number != "" && !smsPeerRe.MatchString(a.Number) {
+		return fieldErr("number", "invalid number")
+	}
+	switch a.Direction {
+	case CallLogIncoming, CallLogOutgoing, CallLogMissed, CallLogRejected, CallLogUnknown:
+	default:
+		return fieldErr("direction", "invalid direction %q", a.Direction)
+	}
+	if a.StartedAt < 0 {
+		return fieldErr("startedAt", "startedAt must be non-negative")
+	}
+	if a.DurationSec < 0 || a.DurationSec > 86400 {
+		return fieldErr("durationSec", "durationSec must be 0..86400")
+	}
+	return nil
+}
+
+// CallLogData is a page of call log entries.
+type CallLogData struct {
+	Entries    []CallLogRecord `json:"entries"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+	HasMore    bool            `json:"hasMore"`
+}
+
+func (a CallLogData) validate() error {
+	if len(a.Entries) > 200 {
+		return fieldErr("entries", "at most 200 entries per page")
+	}
+	for _, e := range a.Entries {
+		if err := e.validate(); err != nil {
 			return err
 		}
 	}

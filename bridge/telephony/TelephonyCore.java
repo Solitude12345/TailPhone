@@ -36,6 +36,10 @@ public final class TelephonyCore {
     final String epoch = UUID.randomUUID().toString();
     final String sentAction = "phone.telephony.SENT." + UUID.randomUUID();
     final String deliveredAction = "phone.telephony.DELIVERED." + UUID.randomUUID();
+    /** Documented CallLog.Calls columns plus subscription_id, which most AOSP builds expose. */
+    static final String[] CALL_LOG_COLUMNS = {"_id", "number", "date", "duration", "type", "subscription_id"};
+    /** Fallback projection using only the public CallLog.Calls constants. */
+    static final String[] CALL_LOG_COLUMNS_BASE = {"_id", "number", "date", "duration", "type"};
     long sequence;
     volatile CallAudio audio;
     final RemoteControlCore remote;
@@ -235,6 +239,64 @@ public final class TelephonyCore {
             }
             return json("messages", rows, "nextId", next);
         });
+    }
+
+    /**
+     * Read one page of the system call log (newest first).
+     *
+     * Columns are requested by name rather than by index because subscription_id is not part
+     * of the public CallLog.Calls API: builds whose provider rejects the column fall back to
+     * the documented set and report no SIM id, which the host mapper turns into the default
+     * profile. A missing READ_CALL_LOG surfaces as permission_required instead of an empty
+     * page, so the controller can tell "no calls" from "not allowed".
+     */
+    JSONObject callLog(JSONObject args) throws Exception {
+        Wire.fields(args, "limit", "beforeId");
+        int limit = (int) Wire.integer(args, "limit", 50, 1, 100);
+        long before = Wire.integer(args, "beforeId", Long.MAX_VALUE, 1, Long.MAX_VALUE);
+        Bundle query = new Bundle();
+        if (args.has("beforeId")) {
+            query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "_id < ?");
+            query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{Long.toString(before)});
+        }
+        query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "_id DESC LIMIT " + (limit + 1));
+        try {
+            return platform.queryCallLog(CALL_LOG_COLUMNS, query, callLogReader(limit));
+        } catch (SecurityException denied) {
+            throw new SecurityException("permission_required: READ_CALL_LOG");
+        } catch (IllegalArgumentException unknownColumn) {
+            try {
+                return platform.queryCallLog(CALL_LOG_COLUMNS_BASE, query, callLogReader(limit));
+            } catch (SecurityException denied) {
+                throw new SecurityException("permission_required: READ_CALL_LOG");
+            }
+        }
+    }
+
+    /** Cursor reader shared by both call-log projections; absent columns read as empty. */
+    private ShellPlatform.CursorReader<JSONObject> callLogReader(final int limit) {
+        return cursor -> {
+            int idIndex = cursor.getColumnIndex("_id");
+            if (idIndex < 0) throw new IllegalStateException("Call log provider has no _id column");
+            int numberIndex = cursor.getColumnIndex("number");
+            int dateIndex = cursor.getColumnIndex("date");
+            int durationIndex = cursor.getColumnIndex("duration");
+            int typeIndex = cursor.getColumnIndex("type");
+            int subscriptionIndex = cursor.getColumnIndex("subscription_id");
+            JSONArray rows = new JSONArray();
+            long next = 0;
+            while (cursor.moveToNext()) {
+                if (rows.length() == limit) { next = rows.getJSONObject(rows.length() - 1).getLong("id"); break; }
+                rows.put(json(
+                    "id", cursor.getLong(idIndex),
+                    "number", numberIndex < 0 || cursor.isNull(numberIndex) ? "" : cursor.getString(numberIndex),
+                    "date", dateIndex < 0 || cursor.isNull(dateIndex) ? 0L : cursor.getLong(dateIndex),
+                    "duration", durationIndex < 0 || cursor.isNull(durationIndex) ? 0L : cursor.getLong(durationIndex),
+                    "type", typeIndex < 0 || cursor.isNull(typeIndex) ? 0 : cursor.getInt(typeIndex),
+                    "subscriptionId", subscriptionIndex < 0 || cursor.isNull(subscriptionIndex) ? 0 : cursor.getInt(subscriptionIndex)));
+            }
+            return json("calls", rows, "nextId", next);
+        };
     }
 
     void pollSms() {
@@ -491,6 +553,7 @@ public final class TelephonyCore {
     JSONObject validate(String op, JSONObject args) throws Exception {
         if (op.startsWith("remote_")) return validateRemote(op, args);
         if (op.equals("history")) { Wire.fields(args, "limit", "beforeId", "afterId"); return args; }
+        if (op.equals("call_log")) { Wire.fields(args, "limit", "beforeId"); return args; }
         if (op.equals("send")) { Wire.fields(args, "number", "body", "subscriptionId"); Wire.number(args); Wire.body(args); requireActiveSubscription(args, true); return args; }
         if (op.equals("dial")) {
             Wire.fields(args, "number", "subscriptionId");
@@ -543,7 +606,7 @@ public final class TelephonyCore {
             int current = phone.getCallState();
             if (current != signals.coarse) { synchronized (signals) { signals.coarse(current, ""); call = callSnapshot(); } callChanged(); }
             boolean locked = platform.isDeviceLocked();
-            return json(
+            JSONObject out = json(
                 "call", call,
                 "subscriptions", subscriptions(),
                 "battery", platform.queryBattery(),
@@ -558,8 +621,25 @@ public final class TelephonyCore {
                 ),
                 "media", json("enabled", true, "sampleRate", 16000, "channels", 1, "encoding", "s16le", "downlinkSource", "incall-rec-downlink")
             );
+            // Local storage for the host's own overview page. Field names match the public-API
+            // backend, the Direct v3 statusToProtocol mapping and the Dart model exactly, so a
+            // controller and the host UI read the same thing. Omitted when unavailable (the UI
+            // then shows "unknown" rather than 0 B); a failure here must never fail the whole
+            // status call.
+            try {
+                StatFs stat = new StatFs(Environment.getDataDirectory().getAbsolutePath());
+                long total = stat.getTotalBytes();
+                long free = stat.getAvailableBytes();
+                if (total > 0L && free >= 0L && free <= total) {
+                    out.put("storageTotalBytes", total);
+                    out.put("storageFreeBytes", free);
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
         }
         if (op.equals("history")) return history(args);
+        if (op.equals("call_log")) return callLog(args);
         if (op.equals("media_start") || op.equals("media_prepare")) {
             syncPreciseListeners();
             if (!signals.precise) throw new IllegalStateException("Precise call signaling unavailable");

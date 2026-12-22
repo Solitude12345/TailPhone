@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用内更新的 FileProvider 路径白名单。
+  只暴露应用私有缓存目录下的 updates/（下载的更新 APK 放在这里），
+  不暴露任何其他目录，避免把内部文件意外授予系统安装器。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="updates" path="updates/" />
+</paths>

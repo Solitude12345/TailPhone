@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -194,6 +195,17 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   }
 
   Future<void> _boot() async {
+    // Web 上不启动会话：`remote_control_session.dart` 用的是 dart:io WebSocket，
+    // 浏览器里 WebSocket.connect 运行期不可用；flutter_webrtc 也没有 web 实现。
+    // 这里提前返回，既不申请票据也不建连接，页面渲染成明确的占位说明。
+    if (kIsWeb) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Web 预览不支持远程屏幕控制，请在 Android 主控端使用该功能。';
+        _status = '已停止';
+      });
+      return;
+    }
     final controller = ref.read(appControllerProvider);
     if (_blockedByCall(controller)) {
       if (!mounted) return;
@@ -692,7 +704,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
               ],
             ),
             Expanded(child: _buildStage()),
-            _buildToolbar(),
+            // Web 上没有可用会话，工具栏只会是一排永远禁用的按钮，直接不渲染。
+            if (!kIsWeb) _buildToolbar(),
           ],
         ),
       ),
@@ -700,6 +713,16 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   }
 
   Widget _buildStage() {
+    // Web：不建会话、不显示重试（重试必然失败），只给明确的占位说明。
+    if (kIsWeb) {
+      return TpEmptyState(
+        icon: Icons.desktop_access_disabled_rounded,
+        title: 'Web 预览不支持远程屏幕控制',
+        message: '远程屏幕需要 Android 主控端的原生 WebSocket 与 WebRTC 解码通道，请在 Android 主控端使用该功能。',
+        actionLabel: '返回',
+        onAction: _end,
+      );
+    }
     if (_error != null && !_hasPicture) {
       return TpEmptyState(
         icon: Icons.phonelink_erase_rounded,

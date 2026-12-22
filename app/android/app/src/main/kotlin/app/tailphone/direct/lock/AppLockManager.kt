@@ -116,6 +116,8 @@ object AppLockManager {
             "deviceCredentialSet" to (keyguard?.isDeviceSecure == true),
             "notificationsEnabled" to notificationsEnabled,
             "postNotificationsGranted" to postNotificationsGranted,
+            // 只读诊断：最近一次通知接听是否因设备仍锁屏而未能解除应用锁。
+            "answerUnlockBlockedByKeyguard" to policy.answerUnlockBlockedByKeyguard,
         )
     }
 
@@ -357,8 +359,12 @@ object AppLockManager {
     }
 
     /**
-     * Dart 已接听成功并显示通话页：只有 hostId/callId 匹配、未超时且处于 ANSWERING 才解除。
+     * Dart 已接听成功并显示通话页：只有 hostId/callId 匹配、未超时、**且设备已解锁**才解除。
      * 成功后才隐藏 overlay 并显示 FlutterView。
+     *
+     * 锁屏状态下（`isKeyguardLocked == true`）保持锁定：返回 `keyguard_locked` 且不撤遮罩。
+     * 通话本身不受影响——接听动作在 beginAnswering 时已通过 NativeCallActionBus 下发，
+     * 通知里的「挂断」也仍然可用；设备解锁后 Dart 再次确认即可进入通话界面。
      */
     fun confirmCallUiShown(context: Context, hostId: String, callId: String): Map<String, Any?> {
         ensureInitialized(context)
@@ -377,7 +383,20 @@ object AppLockManager {
                 "message" to "接听确认超时，应用已重新锁定。",
             )
         }
-        if (!policy.confirmAnswer(hostId, callId)) {
+        val keyguardLocked = isKeyguardLocked(context)
+        if (!policy.confirmAnswer(hostId, callId, keyguardLocked)) {
+            if (keyguardLocked && policy.answering) {
+                // 仍处于锁屏：不撤遮罩、不重新弹验证（锁屏上弹不出有意义的验证），
+                // 只记录诊断并让通话继续；解锁后 Dart 会再确认一次。
+                refreshUi()
+                Log.i(TAG, "answer_confirm_blocked_by_keyguard enabled=${policy.enabled}")
+                return linkedMapOf(
+                    "ok" to false,
+                    "code" to "keyguard_locked",
+                    "message" to "设备仍处于锁屏，应用锁未解除；解锁后即可进入通话界面。",
+                    "answerUnlockBlockedByKeyguard" to true,
+                )
+            }
             val expired = !policy.answering
             if (expired) {
                 dropAnswerPendingAndTimer()
@@ -396,6 +415,17 @@ object AppLockManager {
         NativeCallActionBus.discardPendingAnswers(hostId, callId)
         Log.i(TAG, "answer_confirmed enabled=${policy.enabled}")
         return linkedMapOf("ok" to true)
+    }
+
+    /**
+     * 设备是否处于锁屏/未解锁状态。取不到 KeyguardManager 时**返回 true**（fail-closed）：
+     * 宁可不解除应用锁，也不能因为查询失败而放行。
+     */
+    private fun isKeyguardLocked(context: Context): Boolean = try {
+        val keyguard = context.applicationContext.getSystemService(KeyguardManager::class.java)
+        keyguard?.isKeyguardLocked ?: true
+    } catch (_: Throwable) {
+        true
     }
 
     /**

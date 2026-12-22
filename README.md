@@ -13,15 +13,105 @@ layer and a Go `tsnet` bridge shipped as a gomobile AAR.
 
 | Area | What it does |
 | --- | --- |
-| Transport | Direct device-to-device over a Tailnet — either the system Tailnet or the app's built-in `tsnet` node. No relay server of our own. |
-| Pairing | Controller pairs with the Host by scanning a QR code; each pairing is bound to a node identity and a public key. |
+| Transport | Direct device-to-device over a Tailnet — either the system Tailnet or the app's built-in `tsnet` node — or over a plaintext LAN link on the same network (see *LAN direct connection* below). No relay server of our own; Tailnet traffic is end-to-end encrypted, the LAN link is not. |
+| Pairing | Controller pairs with the Host by scanning a QR code. Each pairing is bound to the Host's public key (and to the node identity derived from it); on the built-in `tsnet` transport it is additionally pinned to the tsnet `WhoIs` node identity. |
 | Device data | Real SIM profiles, signal/battery/network state and storage of the Host. |
 | SMS | Full paginated inbox (per device / SIM / number), send SMS, delivery receipts. |
-| Calls | Place and answer calls, hang up, live call state, call log. |
-| Voice | Encrypted voice for remote calls: WebRTC with PCMU over a TURN server hosted on the Host's own Tailnet address (relay-only), DTLS-SRTP. |
-| Privacy | Biometric app lock (cold start, background > 60 s, screen-off) and content-free notifications: SMS banners never show the body or the number. |
-| Remote control | H.264 screen mirroring via MediaCodec hardware encode/decode rendered to a native `SurfaceView`, plus touch, drag, back/home/recents and ASCII text input. |
+| Calls | Place and answer calls, hang up, live call state, and a call log sourced from the Host's system call log (requires the `call.log` permission; falls back to in-session records). |
+| Voice | Encrypted voice for remote calls: WebRTC with PCMU over a TURN server hosted on the Host's own Tailnet address, DTLS-SRTP. The Controller is pinned to relay-only ICE, so media always traverses that relay; the Host itself is the relay and therefore does not pin itself. |
+| Privacy | Biometric app lock (cold start, background > 60 s, screen-off; answering from a notification while the device is still locked does **not** release the lock) and content-free notifications: banners never carry message bodies, numbers or verification codes (including incoming-call banners). |
+| Remote control | H.264 screen mirroring via MediaCodec rendered to a native `SurfaceView` (hardware encoder preferred, automatic fallback to a software encoder with the active codec visible in the session status), plus touch, drag, back/home/recents and ASCII text input. |
 | Localization | Simplified Chinese and English UI. |
+| App updates | **Settings → Software update** queries this repository's GitHub Releases, matches the package to the current build type (production / preview) and CPU architecture, downloads it, verifies size/digest and guides you through the Android installer. Settings also includes a Help page and an About page. |
+
+### Web preview limitations
+
+The Flutter Web build is a **demo shell only**. `flutter build web --release`
+succeeds, but the Web target cannot talk to the native layer:
+
+- **No voice** — the WebRTC media path is built on `flutter_webrtc`, which ships
+  no Web platform implementation (`mediaSupported` is false on Web).
+- **No remote control** — the screen channel opens a `dart:io` WebSocket, which
+  does not exist on Web.
+- **No app lock and no notifications** — both are Android-native features.
+
+Everything the Web build shows comes from the built-in demo dataset.
+
+### LAN direct connection
+
+TailPhone can also pair and talk over a direct LAN link, with no Tailnet at all
+(`lanOnly`). Use it when the two devices have no Tailnet — same local network, a
+lab, or a network reachable through a subnet router.
+
+**The LAN transport is plaintext.** It is a plain TCP listener bound to
+`0.0.0.0`, carrying `ws://` — there is **no TLS** and the connection is not
+confidential. Treat it as usable only on a **trusted local network**.
+
+What is still authenticated: after pairing, every command is authorized by the
+paired Ed25519 device public key plus a signed one-time challenge.
+
+What is exposed: the **pairing token travels over that plaintext link**. The
+host's QR code carries a single-use token with a two-minute TTL, and the
+controller sends it over the unencrypted connection. On the same network, an
+attacker positioned in the path could capture it inside that window and enrol as
+a controller. Complete the first pairing on a network you trust, and avoid
+pairing over open or shared Wi-Fi.
+
+Because of this, the statement that *all traffic is end-to-end encrypted inside
+your Tailnet* applies **only to the Tailnet transports**. It does not hold for
+the LAN link, and the app does not claim otherwise.
+
+The system-Tailnet transport is a related case: it listens on the `tsnet` node
+but performs no `WhoIs` check, and authenticates exactly like LAN mode (one-time
+pairing code plus device-key signature, with the host public key pinned by the
+QR code).
+
+### Protocol compatibility
+
+The Direct v3 wire protocol is validated **strictly**: unknown fields are
+rejected, duplicate keys are rejected, and field types must match exactly. This
+applies to both directions, including the host's status payload.
+
+Consequence: **upgrade the Host and the Controller together.** A newer Host that
+reports a field an older Controller does not know causes that Controller to
+reject the *entire* status message, so device status and profile reads fail
+rather than degrade. A newer Controller against an older Host is fine.
+
+### In-app updates
+
+**Settings → Software update** checks
+`https://api.github.com/repos/Solitude12345/TailPhone/releases` (the project's own
+GitHub Releases) and drives the whole update flow in the app:
+
+1. Fetch the release list and keep only releases whose parsed version is newer
+   than the installed one. Production builds only accept stable releases;
+   preview (`demo`) builds also accept pre-releases.
+2. Pick an asset from the release that matches the device and the build:
+   - **CPU architecture** — `arm64-v8a`, `armeabi-v7a`, `x86_64` or `x86`
+     appearing in the file name; a name without an ABI tag is treated as generic;
+   - **build type** — `demo` / `preview` in the name matches preview builds only,
+     `real` / `release` / `prod` / `stable` matches production builds only; a name
+     without a type tag is generic.
+   - Recommended asset name: `TailPhone-<version>-<abi>-<type>.apk`
+     (for example `TailPhone-0.2.0-arm64-v8a-real.apk`); tag the release `v0.2.0`.
+3. Download the APK into the app's private cache (`cache/updates`), showing
+   progress. A file whose size matches is reused; a `.part` file is only renamed
+   after the size check and, when GitHub provides a `digest`, the SHA-256 check
+   pass.
+4. Show an install guide and launch the Android system installer. The app declares
+   `REQUEST_INSTALL_PACKAGES` and exposes only `cache/updates` through a
+   non-exported `FileProvider`; Android additionally requires the user to allow
+   "install unknown apps" for TailPhone (the app opens that settings page and you
+   still confirm the system install dialog). The update must be signed with the
+   same key as the installed build.
+   Before handing the APK to the installer the Host checks that it is a valid
+   package for this application and that its `versionCode` is higher than the
+   installed one, so when cutting a release bump both `versionName` and
+   `versionCode` in `app/pubspec.yaml`.
+
+If a newer release has no asset matching this device, the app says so instead of
+reporting "up to date". The About page shows the version, build type, ABI and
+protocol; the Help page documents setup, activation, pairing, features and FAQ.
 
 ## Screenshots
 
@@ -62,7 +152,7 @@ activation the app falls back to the public-API subset and reports that clearly.
 ## Build
 
 Requirements: Flutter 3.x, JDK 17, Android SDK (compile SDK 36, NDK for the Go AAR),
-Go 1.2x with `gomobile`.
+Go 1.27.4 with `gomobile` (the version pinned in `mobile/tailbridge/go.mod`).
 
 ```powershell
 # 1) Flutter app
@@ -82,8 +172,22 @@ cd ..\..\app\android
 .\gradlew.bat :app:assembleRelease
 ```
 
-`--dart-define=TAILPHONE_DEMO=false` builds the real application; the default build ships
-the demo dataset used for screenshots.
+Run `flutter pub get` before any Android build: it generates
+`app/.flutter-plugins-dependencies`, which the Flutter Gradle plugin reads during
+configuration. The Gradle wrapper (`gradlew`, `gradlew.bat`,
+`gradle/wrapper/gradle-wrapper.jar`) ships with the repository, so
+`.\gradlew.bat` works without a separate Gradle installation.
+
+`TAILPHONE_DEMO` defaults to `auto`. A **release APK connects to the native
+bridge by default** (real build); debug builds, `flutter run`, and the Web
+preview default to the demo dataset used for screenshots. Pass
+`--dart-define=TAILPHONE_DEMO=true` or `=false` to force either behaviour.
+
+Release signing: the `release` build type currently reuses the **debug signing
+config** with minification and resource shrinking disabled
+(`app/android/app/build.gradle.kts`). Such a build is for local/internal
+verification only and **must not be distributed**. Replace the signing config
+with a real release keystore before any public release.
 
 ## Usage
 
@@ -97,21 +201,33 @@ the demo dataset used for screenshots.
 
 ## Privacy and security
 
-- Pairings are bound to node identities and public keys; every command is authorized on
-  the Host, and permission changes take effect immediately.
-- The app lock hides the UI behind an opaque overlay until biometric verification, and
-  notification banners never contain message bodies, numbers or verification codes.
+- Every pairing is bound to the Host's public key (and the node identity derived from it);
+  every command is authorized on the Host, and permission changes take effect immediately.
+- The app lock hides the UI behind an opaque overlay until biometric verification
+  (cold start, background > 60 s, screen-off). On Android, notification banners never
+  contain message bodies, numbers or verification codes. Neither the app lock nor
+  notifications exist in the Web preview.
+- Answering a call from a notification while the device is still locked does not release
+  the app lock: the overlay stays until the device itself is unlocked, and the call
+  proceeds either way.
 - The remote-screen channel requires a one-time ticket over the authenticated control
   channel, and the Host-side loopback video server requires a per-session random token.
-- No third-party relay: traffic stays on your Tailnet.
+- No relay server of our own: on the **Tailnet** transports all traffic is addressed
+  and end-to-end encrypted inside your Tailnet. When two devices cannot establish a
+  direct path, Tailscale's DERP relays may forward those **already-encrypted** packets;
+  a relay cannot read their contents. This does not describe the plaintext LAN link —
+  see *LAN direct connection* above.
+- The LAN link carries `ws://` with no TLS, and the pairing token is sent over it; pair
+  only on a trusted network.
+- The wire protocol is strictly validated, so the Host and the Controller must be
+  upgraded together; see *Protocol compatibility* above.
 
 ## License and third parties
 
-- Application source is original to this project. Migrated Java telephony-core files
-  retain their upstream/baseline origin and license notices (see file headers under
-  `bridge/telephony`).
-- Fonts (Manrope, JetBrains Mono, Noto Sans SC) are licensed under SIL OFL with license
-  files in `app/assets/fonts`.
-- Flutter packages (riverpod, go_router, shared_preferences, qr_flutter, mobile_scanner,
-  material_ui, flutter_webrtc) and Go dependencies (tailscale.com, pion/turn,
-  coder/websocket, gomobile, …) remain under their respective open-source licenses.
+- TailPhone's own source is proprietary; see [`LICENSE`](LICENSE).
+- Third-party components bundled with or linked by the app — fonts, Flutter packages,
+  Go modules and build tooling — remain under their respective licenses and are listed,
+  with their license file paths, in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- The Java telephony core under `bridge/telephony/` currently carries **no copyright or
+  license header**, and its upstream origin is not recorded in this repository. No
+  license notice is claimed for those files; see section 4 of the notices file.

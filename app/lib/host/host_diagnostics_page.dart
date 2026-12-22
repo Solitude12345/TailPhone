@@ -22,6 +22,9 @@ class HostDiagnosticsPage extends ConsumerWidget {
       'nodeName=${controller.tailnet.nodeName}',
       'nodePhase=${controller.tailnet.phase.name}',
       'tailnetIp=${controller.tailnet.nodeIp ?? 'none'}',
+      'identityProtection=${controller.tailnet.identityProtection.isEmpty ? 'unknown' : controller.tailnet.identityProtection}',
+      'identityError=${controller.tailnet.identityError.isEmpty ? 'none' : controller.tailnet.identityError}',
+      'identityMigrationIncomplete=${controller.tailnet.identityMigrationIncomplete}',
       'activation=${host.activation.name}',
       'hosting=${host.hosting}',
       'activeSim=${host.activeSim?.id ?? 'none'}',
@@ -181,6 +184,27 @@ class HostDiagnosticsPage extends ConsumerWidget {
                       tone: tailnetOnline ? TpBadgeTone.success : TpBadgeTone.warning,
                     ),
                     const Divider(),
+                    // 节点私钥的保护方式是安全状态的一部分：Keystore 不可用时必须
+                    // 如实显示降级，而不是让用户以为密钥一直被硬件保护。
+                    // `unavailable` 是**已确认的故障**（旧明文身份未迁移 / 密文解不开），
+                    // 必须显示成危险态，不能和「尚未探测」共用中性「未知」。
+                    _CapabilityRow(
+                      icon: Icons.key_rounded,
+                      title: '节点私钥保护',
+                      detail: switch (controller.tailnet.identityProtection) {
+                        'keystore' => '节点私钥由 Android Keystore 内的 AES-256-GCM 密钥加密，明文不落盘。',
+                        'software-file' => 'Keystore 不可用：节点私钥以软件文件形式保存，安全性已降级。',
+                        'unavailable' => '节点身份当前不可用：旧明文身份尚未迁移，或 Keystore 密文无法解密。',
+                        _ => '尚未探测到节点私钥的保护方式。',
+                      },
+                      badge: controller.tailnet.identityProtectionLabel,
+                      tone: controller.tailnet.identityProtectedByKeystore
+                          ? TpBadgeTone.success
+                          : (controller.tailnet.identityNeedsAttention
+                              ? TpBadgeTone.danger
+                              : TpBadgeTone.neutral),
+                    ),
+                    const Divider(),
                     _CapabilityRow(
                       icon: Icons.lock_outline_rounded,
                       title: '控制信令监听',
@@ -219,6 +243,29 @@ class HostDiagnosticsPage extends ConsumerWidget {
                   ],
                 ),
               ),
+              if (controller.tailnet.identityMigrationIncomplete) ...[
+                const SizedBox(height: 12),
+                // 迁移没做完 = 盘上可能同时躺着密文与明文私钥，这是必须让用户处理的
+                // 安全状态，不能只写在诊断行里。
+                Container(
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(color: c.dangerSoft, borderRadius: BorderRadius.circular(16)),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.warning_amber_rounded, size: 17, color: c.danger),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: TpText(
+                          '旧的明文身份文件未能删除：磁盘上可能同时存在密文与明文私钥。'
+                          '请卸载重装或手动清理该文件后再继续使用。',
+                          style: context.texts.bodySmall?.copyWith(color: c.danger, height: 1.6, fontSize: 12.3),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (controller.isDemo) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -257,6 +304,21 @@ class HostDiagnosticsPage extends ConsumerWidget {
                     TpInfoRow(label: '节点稳定标识', value: host.nodeId, mono: true),
                     const Divider(),
                     TpInfoRow(label: 'Tailnet IPv4', value: controller.tailnet.nodeIp ?? '未分配', mono: true),
+                    const Divider(),
+                    TpInfoRow(label: '节点私钥保护', value: controller.tailnet.identityProtectionLabel),
+                    const Divider(),
+                    TpInfoRow(
+                      label: '身份错误详情',
+                      value: controller.tailnet.identityError.isEmpty ? '—' : controller.tailnet.identityError,
+                      mono: true,
+                      valueColor: controller.tailnet.identityError.isEmpty ? c.inkMuted : c.danger,
+                    ),
+                    const Divider(),
+                    TpInfoRow(
+                      label: '身份迁移',
+                      value: controller.tailnet.identityMigrationIncomplete ? '明文身份文件未删除' : '已完成',
+                      valueColor: controller.tailnet.identityMigrationIncomplete ? c.danger : c.ink,
+                    ),
                     const Divider(),
                     TpInfoRow(label: '托管状态', value: hosting ? '正在托管' : '已关闭', valueColor: hosting ? c.success : c.inkMuted),
                     const Divider(),

@@ -468,7 +468,7 @@ class HostControlPlane private constructor(private val context: Context) {
             }.toString()
         } catch (error: TailPhoneException) {
             Log.w(TAG, "command $op failed: ${error.code}", error)
-            failed(protocolErrorCode(error.code), error.message ?: error.code)
+            failed(protocolErrorCode(error.code, error.message), error.message ?: error.code)
         } catch (error: Throwable) {
             Log.e(TAG, "command $op crashed", error)
             failed("INTERNAL", error.message ?: error.javaClass.simpleName)
@@ -509,6 +509,15 @@ class HostControlPlane private constructor(private val context: Context) {
             smsCursor.toLongOrNull()?.takeIf { it > 0 }
                 ?: throw TailPhoneException("invalid_arguments", "短信分页游标无效")
         }
+        // 通话记录游标与短信游标语义相同（上一页最后一条 `_id`），但错误文案分开，
+        // 便于主控区分是哪一类历史的分页参数不合法。
+        val callLogCursor = args.optString("cursor").trim()
+        val callLogBeforeId = if (callLogCursor.isEmpty()) {
+            null
+        } else {
+            callLogCursor.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw TailPhoneException("invalid_arguments", "通话记录游标无效")
+        }
         val mapped = when (op) {
             "status" -> "status" to emptyMap<String, Any?>()
             "profiles" -> "status" to emptyMap<String, Any?>()
@@ -517,6 +526,13 @@ class HostControlPlane private constructor(private val context: Context) {
                 put("limit", 100)
                 // 协议 cursor = 上一页 nextCursor（短信库 _id）；映射到电话层的 beforeId。
                 if (smsBeforeId != null) put("beforeId", smsBeforeId)
+            }
+            // 通话记录尊重主控请求的 limit（协议校验为 0..100；0 表示「用默认」），
+            // 上限仍按协议封顶 100。电话层会按 limit+1 查询以判断 hasMore；
+            // 电话层字段白名单只允许 limit/beforeId，参数名不能改。
+            "call_log" -> "call_log" to buildMap<String, Any?> {
+                put("limit", args.optInt("limit", 0).takeIf { it in 1..100 } ?: 100)
+                if (callLogBeforeId != null) put("beforeId", callLogBeforeId)
             }
             "sms_send" -> "send" to mapOf<String, Any?>(
                 "number" to args.optString("number"),
@@ -555,6 +571,7 @@ class HostControlPlane private constructor(private val context: Context) {
         // 会被 Go 侧 ValidateInbound 拒掉（query response failed validation）。
         val out = when (op) {
             "sms_history" -> smsHistoryToProtocol(result)
+            "call_log" -> CallLogProtocolMapper.toProtocol(result, defaultProfileId)
             "status" -> statusToProtocol(result)
             "profiles" -> profilesToProtocol(result)
             else -> result
@@ -656,6 +673,18 @@ class HostControlPlane private constructor(private val context: Context) {
             put("updatedAt", System.currentTimeMillis())
             put("deviceModel", model)
             put("deviceOs", os)
+        }
+        // 主机存储状态：data 分区总量/可用量。协议里两个字段都是 omitempty，
+        // 且要求「total 为 0 时 free 必须也为 0」「free 不得大于 total」。
+        // 存储只是可选信息，任何异常都不能让整条 status 失败，所以整体 runCatching。
+        runCatching {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().absolutePath)
+            val total = stat.totalBytes
+            val free = stat.availableBytes
+            if (total > 0L && free in 0L..total) {
+                out.put("storageTotalBytes", total)
+                out.put("storageFreeBytes", free)
+            }
         }
         // 主控 WebRTC 的 relay-only TURN 配置（host 本机 tsnet 上的 TURN）。
         // 仅通过已认证的 Direct v3 状态响应下发；不落盘、不写日志。
@@ -820,10 +849,22 @@ class HostControlPlane private constructor(private val context: Context) {
     }
 
     /** App 内部错误码 → Direct v3 ErrorCode；协议只接受固定大写枚举。 */
-    private fun protocolErrorCode(raw: String): String {
+    private fun protocolErrorCode(raw: String, message: String? = null): String {
         val code = raw.trim().lowercase()
+        val detail = message?.trim()?.lowercase().orEmpty()
         return when {
             code == "unsupported_operation" -> "OP_NOT_ALLOWED"
+            // 特权电话层对未知 op 的报错是 "IllegalArgumentException: Unknown operation"
+            // （TelephonyCore.validate 的兜底分支），经 TelephonyBridgeController 包成
+            // `telephony_IllegalArgumentException`。它语义上就是「该后端不支持这个 op」，
+            // 必须映射成 OP_NOT_ALLOWED 让主控走降级路径，而不是当成 COMMAND_FAILED 弹错。
+            code.contains("unknown operation") -> "OP_NOT_ALLOWED"
+            // 电话层如实报出的权限不足：公开 API 后端抛 `permission_required`，
+            // 特权后端抛 `SecurityException: permission_required: READ_CALL_LOG`，
+            // 后者经包装后 code 只剩 `telephony_SecurityException`，因此还要看 message。
+            // 语义都是「暂时读不到」→ UNAUTHORIZED，让主控回退到本地记录而不是弹错。
+            code == "permission_required" || code.endsWith("_permission_required") ||
+                detail.contains("permission_required") -> "UNAUTHORIZED"
             code == "invalid_request" || code == "invalid_arguments" || code.contains("invalid") -> "INVALID_FIELD"
             code == "hosting_off" || code == "activation_required" || code.startsWith("telephony_activation") -> "HANDLER_UNAVAILABLE"
             code == "rate_limited" -> "RATE_LIMITED"

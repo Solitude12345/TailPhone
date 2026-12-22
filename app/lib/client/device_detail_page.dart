@@ -326,6 +326,19 @@ class DeviceDetailPage extends ConsumerWidget {
                                 valueColor: online && device.quality == ConnectionQuality.direct ? c.success : c.ink,
                               ),
                               const Divider(),
+                              // 存储是可选信息：总量未知时明确显示「— · 未知」，
+                              // 绝不把 0 当成真实容量（那是在编造读数）。
+                              TpInfoRow(
+                                label: '存储',
+                                value: device.hasStorage
+                                    ? tr('已用 {0} / 共 {1}', [
+                                        formatBytes(device.storageUsedBytes),
+                                        formatBytes(device.storageTotalBytes),
+                                      ])
+                                    : '— · ${tr('未知')}',
+                                mono: true,
+                              ),
+                              const Divider(),
                               TpInfoRow(label: '同步游标', value: device.lastSyncCursor ?? '尚无', mono: true),
                               const Divider(),
                               TpInfoRow(label: '事件序号', value: '${device.eventSeq}', mono: true),

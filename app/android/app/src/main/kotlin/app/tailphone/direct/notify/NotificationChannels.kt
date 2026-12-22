@@ -44,7 +44,10 @@ object NotificationChannels {
         ).apply {
             description = "主控角色保活通知，显示 Tailnet 连接状态；不申请电话权限。"
             setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            // PRIVATE（而不是 SECRET）：SECRET 会让安全锁屏**完全不展示**这条通知，
+            // 连「TailPhone 运行中」都看不到；这里只需要「横幅可见、内容为空」。
+            // 安全锁屏上 Android 只渲染 publicVersion（同样是通用文案，无 Tailnet 细节）。
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannel(controller)
 
@@ -53,6 +56,7 @@ object NotificationChannels {
         ).apply {
             description = "被控角色开启托管时的常驻通知，仅显示特权桥与托管状态。"
             setShowBadge(false)
+            // 同上：托管通知不含主控别名，但必须在锁屏可见（用户要能一键停止远程控制）。
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannel(host)
@@ -64,7 +68,10 @@ object NotificationChannels {
         val incoming = NotificationChannel(
             CHANNEL_INCOMING_CALL, CHANNEL_INCOMING_CALL_NAME, NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "有远程来电时提醒；通知只包含内部线路标识，不显示完整号码或验证码。"
+            description = "有远程来电时提醒；通知不包含号码，只显示通用文案，锁屏只展示通用版本。"
+            // PRIVATE 而不是 SECRET：SECRET 会让安全锁屏连通知本体与「接听/挂断」动作都不渲染，
+            // 通知接听直接失效。PRIVATE 的语义正是我们要的——横幅/动作可见、内容为空：
+            // 安全锁屏只渲染 publicVersion（通用文案），非安全锁屏渲染本体（同样无号码）。
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 800, 600, 800)
@@ -90,6 +97,8 @@ object NotificationChannels {
             CHANNEL_SMS_PRIVATE, CHANNEL_SMS_PRIVATE_NAME, NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "新短信只显示“点击查看”，不显示号码、正文或验证码；点击进入应用后按需验证身份。"
+            // PRIVATE：锁屏仍能看到「TailPhone 新短信 / 点击查看」（提醒有效），
+            // 但内容里没有号码/正文；SECRET 会把提醒本身也藏掉，用户会以为没收到短信。
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             enableVibration(true)
             setShowBadge(true)
@@ -141,7 +150,8 @@ object NotificationChannels {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            // 与渠道一致：PRIVATE —— 锁屏仍可见「TailPhone 主控运行中」，但不含 Tailnet 细节。
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent(context, "tailphone://fgs/controller"))
         return builder.build()
@@ -150,7 +160,8 @@ object NotificationChannels {
     /**
      * 被控端常驻通知。
      *
-     * @param remoteControl 非空表示当前有主控在远程控制本机，文案切换成「远程控制中 · 主控 <name>」，
+     * @param remoteControl 非空表示当前有主控在远程控制本机；文案只说明「远程控制中」，
+     *                      **不显示主控别名**（别名属于对端身份信息，不应出现在任何通知字段/锁屏），
      *                      并附一个「停止远程控制」动作（服务 PendingIntent，不需要新组件/权限）。
      */
     fun buildHostNotification(
@@ -168,11 +179,12 @@ object NotificationChannels {
         val builder = Notification.Builder(context, CHANNEL_HOST)
             .setSmallIcon(R.drawable.ic_phone)
             .setContentTitle(title)
-            .setContentText(if (remoteControl.isNullOrBlank()) bridgeState else "远程控制中 · 主控 $remoteControl")
+            .setContentText(if (remoteControl.isNullOrBlank()) bridgeState else "远程控制中 · 点击进入应用")
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            // 与渠道一致：PRIVATE —— 锁屏可见「托管运行中」，但不显示主控别名。
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent(context, "tailphone://fgs/host"))

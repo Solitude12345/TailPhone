@@ -6,9 +6,9 @@ import '../app_providers.dart';
 import '../domain/models.dart';
 import '../domain/tailphone_controller.dart';
 import '../l10n/l10n.dart';
-import '../shared/brand.dart';
 import '../shared/components.dart';
 import '../theme/app_theme.dart';
+import 'update_section.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -58,6 +58,59 @@ Future<void> _editAuthKey(BuildContext context, TailPhoneController controller) 
   if (!context.mounted) return;
   showTpSnack(context, result.trim().isEmpty ? '已清除 authKey，下次走浏览器授权。' : '已保存 authKey。');
 }
+
+/// 局域网直连开关。
+///
+/// 这条链路有真实的安全代价：绑定 `0.0.0.0`、纯 TCP + `ws://`、**没有 TLS**，
+/// 一次性配对令牌就在明文上传输（2 分钟窗口内同网段可抢注）。README 里
+/// 「所有流量都在 Tailnet 内端到端加密」对 LAN 模式并不成立，所以打开之前
+/// 必须让用户明确知情；关闭不需要确认。
+Future<void> _toggleLanOnly(
+  BuildContext context,
+  TailPhoneController controller,
+  bool value,
+) async {
+  if (!value) {
+    await controller.setLanOnly(false);
+    return;
+  }
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      final c = dialogContext.tp;
+      return AlertDialog(
+        icon: Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(color: c.warningSoft, shape: BoxShape.circle),
+          child: Icon(Icons.warning_amber_rounded, color: c.warning),
+        ),
+        title: const TpText('开启局域网直连？'),
+        content: const TpText(
+          '局域网直连会跳过 Tailnet，控制面直接监听 TCP 8443，而且没有 TLS：'
+          '配对码与信令都以明文在局域网内传输，同网段的其他人可能读到或抢注。'
+          '仅在你信任当前网络（例如家里的 Wi-Fi）时开启；公共 Wi-Fi、公司或访客网络下请保持关闭。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const TpText('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: c.warning),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const TpText('仍然开启'),
+          ),
+        ],
+      );
+    },
+  );
+  if (confirmed != true || !context.mounted) return;
+  await controller.setLanOnly(true);
+  if (!context.mounted) return;
+  showTpSnack(context, '已开启局域网直连（明文，无 TLS）；仅限可信局域网。', error: true);
+}
+
 Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
     final controller = ref.read(appControllerProvider);
     final confirmed = await showDialog<bool>(
@@ -287,7 +340,7 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                         const SizedBox(height: 24),
                         SectionTitle(
                           title: '隐私与应用锁',
-                          subtitle: '进入时用生物识别/锁屏凭据验证，系统横幅不显示短信正文或号码',
+                          subtitle: '进入时用生物识别/锁屏凭据验证，系统横幅不含正文、号码或验证码',
                           padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
                         ),
                         TpCard(
@@ -335,9 +388,29 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                               ),
                               const SizedBox(height: 10),
                               TpText(
-                                '离开 60 秒后再次进入、冷启动或锁屏需验证；通知内接听除外；可用锁屏凭据兜底。',
+                                '离开 60 秒后再次进入、冷启动或锁屏需验证；'
+                                '锁屏状态下从通知接听不会解除应用锁，设备已解锁时才会进入通话界面。',
                                 style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
                               ),
+                              // 原生只读诊断：最近一次通知接听是否因为设备仍锁屏而被拒绝解锁。
+                              // 这是用户唯一能知道「为什么解锁后没自动进通话界面」的入口。
+                              if (controller.appLockStatusKnown &&
+                                  controller.answerUnlockBlockedByKeyguard) ...[
+                                const SizedBox(height: 10),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(Icons.lock_clock_rounded, size: 15, color: c.warning),
+                                    const SizedBox(width: 7),
+                                    Expanded(
+                                      child: TpText(
+                                        '上次从通知接听时设备仍处于锁屏，应用锁没有解除；解锁后会重新确认一次。',
+                                        style: context.texts.bodySmall?.copyWith(color: c.warning, height: 1.5, fontSize: 12),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                               if (controller.appLockStatusKnown && !controller.postNotificationsGranted) ...[
                                 const SizedBox(height: 12),
                                 Container(
@@ -603,7 +676,8 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                                         TpText('局域网直连', style: context.texts.titleSmall),
                                         const SizedBox(height: 2),
                                         TpText(
-                                          '跳过 Tailnet，托管直接监听 TCP 8443；适合有 subnet router 或同一局域网。',
+                                          '跳过 Tailnet，托管直接监听 TCP 8443；明文直连（无 TLS），'
+                                          '仅限可信局域网，不会经过 Tailnet 加密。',
                                           style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.4),
                                         ),
                                       ],
@@ -611,7 +685,7 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                                   ),
                                   Switch(
                                     value: controller.lanOnly,
-                                    onChanged: (value) => controller.setLanOnly(value),
+                                    onChanged: (value) => _toggleLanOnly(context, controller, value),
                                   ),
                                 ],
                               ),
@@ -706,46 +780,34 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                             ),
                         ],
                         const SizedBox(height: 24),
+                        UpdateSection(controller: controller),
+                        const SizedBox(height: 24),
                         SectionTitle(
-                          title: '关于 TailPhone',
+                          title: '帮助与关于',
+                          subtitle: '快速上手、常见问题与版本信息',
                           padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
                         ),
                         TpCard(
-                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
                           child: Column(
                             children: [
-                              Row(
-                                children: [
-                                  const BrandMark(size: 42),
-                                  const SizedBox(width: 11),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        const BrandLockup(compact: true, showBadge: false),
-                                        const SizedBox(height: 4),
-                                        TpText(
-                                          '一个 APK，同时做主控与被控。\n把备用机的号码，带到主力机手边。',
-                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                              TpActionTile(
+                                key: const ValueKey('settings-help'),
+                                icon: Icons.menu_book_rounded,
+                                title: '使用帮助',
+                                subtitle: '激活、配对、功能说明与常见问题',
+                                onTap: () => context.push('/settings/help'),
+                                tone: TpBadgeTone.primary,
                               ),
-                              const SizedBox(height: 14),
-                              const Divider(),
-                  TpInfoRow(label: '版本', value: '0.1.0 · build 1'),
-                              const Divider(),
-                              TpInfoRow(label: '应用标识', value: 'app.tailphone.direct', mono: true),
-                              const Divider(),
-                              TpInfoRow(label: 'Direct 协议', value: 'v3 · WebSocket over Tailnet', mono: true),
-                              const Divider(),
-                              TpInfoRow(label: '运行模式', value: controller.isDemo ? '交互预览（本地模拟）' : '生产原生桥'),
-                              const Divider(),
-                              TpInfoRow(label: '首版平台', value: 'Android 12+ · arm64-v8a'),
-                              const Divider(),
-                              TpInfoRow(label: '内置字体', value: 'Manrope / JetBrainsMono / NotoSansSC · SIL OFL'),
+                              const Divider(indent: 16, endIndent: 16),
+                              TpActionTile(
+                                key: const ValueKey('settings-about'),
+                                icon: Icons.info_outline_rounded,
+                                title: '关于 TailPhone',
+                                subtitle: '版本信息、隐私安全与第三方许可',
+                                onTap: () => context.push('/settings/about'),
+                                tone: TpBadgeTone.info,
+                              ),
                             ],
                           ),
                         ),

@@ -971,6 +971,12 @@ type hostVoice struct {
 	uplinkFrames      atomic.Uint64
 	writeErrors       atomic.Uint64
 	remoteTracks      atomic.Uint64
+	// ICE candidate accounting. The host is the TURN relay, so it is expected to
+	// gather host candidates and no relay candidates; the controller is the side
+	// pinned to relay-only. A relay candidate here would mean the host is also
+	// acting as a TURN client (it has no ICE servers configured, so it is not).
+	relayCandidates atomic.Uint64
+	hostCandidates  atomic.Uint64
 }
 
 func (m *voiceManager) newVoice(sessionID string, generation int) (*hostVoice, error) {
@@ -1013,6 +1019,22 @@ func (m *voiceManager) newVoice(sessionID string, generation int) (*hostVoice, e
 		return nil, fmt.Errorf("register PCMU codec: %w", err)
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(se))
+	// The relay-only policy lives on the CONTROLLER (media_session.dart sets
+	// iceTransportPolicy: 'relay'), and that is what makes media traverse this
+	// host's TURN relay: the controller offers relay candidates only, so the
+	// only pair ICE can ever nominate is relay (controller, allocated on this
+	// host's TURN) <-> host (this peer's own tsnet candidate).
+	//
+	// The host deliberately does NOT pin itself to relay. It could not: relay
+	// candidates come only from a configured ICE server, and this host's TURN
+	// listens on the tsnet address (100.64/10), which the Go process cannot dial
+	// through the OS stack - and the relayed sockets live inside the tsnet
+	// netstack, so the media path would be unreachable even with a working TURN
+	// client. Pinning relay here without a Pion vnet over tsnet would gather
+	// zero candidates and break voice completely, for no gain: the TURN server
+	// is this same host, the link is already WireGuard end-to-end encrypted, and
+	// the controller already knows this address (it dials the control plane on
+	// it). ICEPolicy in the status document reports where the policy really is.
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		_ = mux.Close()
@@ -1091,6 +1113,11 @@ func (v *hostVoice) start(offerSDP string) error {
 		init := c.ToJSON()
 		if init.Candidate == "" {
 			return
+		}
+		if strings.Contains(init.Candidate, "typ relay") {
+			v.relayCandidates.Add(1)
+		} else {
+			v.hostCandidates.Add(1)
 		}
 		args := CandidateArgs{Candidate: init.Candidate}
 		if init.SDPMid != nil {
@@ -1371,22 +1398,39 @@ type voiceSessionStatus struct {
 	UplinkFrames      uint64           `json:"uplinkFrames"`
 	WriteErrors       uint64           `json:"writeErrors"`
 	RemoteTracks      uint64           `json:"remoteTracks"`
-	SSRC              uint32           `json:"ssrc"`
-	PendingCandidates int              `json:"pendingCandidates"`
-	LastError         string           `json:"lastError,omitempty"`
+	// ICECandidates splits the candidates the host gathered by type. The host is
+	// the TURN server, so it is expected to gather host candidates and no relay
+	// candidates; a relay candidate here would mean the host is also using a
+	// TURN client.
+	ICECandidates      uint64 `json:"iceCandidates"`
+	ICERelayCandidates uint64 `json:"iceRelayCandidates"`
+	ICEHostCandidates  uint64 `json:"iceHostCandidates"`
+	SSRC               uint32 `json:"ssrc"`
+	PendingCandidates  int    `json:"pendingCandidates"`
+	LastError          string `json:"lastError,omitempty"`
 }
 
 type hostVoiceStatus struct {
 	Listener string `json:"listener"`
 	// Top-level state/ice/bytes/session describe the most recent voice (or
 	// "idle" when none), for easy diagnostics.
-	State      string               `json:"state"`
-	ICE        string               `json:"ice"`
-	Session    string               `json:"session"`
-	Generation int                  `json:"generation,omitempty"`
-	Bytes      voiceBytesStatus     `json:"bytes"`
-	Active     int                  `json:"activeVoices"`
-	Voices     []voiceSessionStatus `json:"voices"`
+	State      string `json:"state"`
+	ICE        string `json:"ice"`
+	Session    string `json:"session"`
+	Generation int    `json:"generation,omitempty"`
+	// ICEPolicy records which side enforces relay-only ICE. It is always
+	// "controller-relay": the controller offers relay candidates only, so media
+	// always traverses this host's TURN. The host itself gathers host
+	// candidates because it *is* the relay, which is why ICEHostCandidates is
+	// expected to be non-zero here.
+	ICEPolicy string `json:"icePolicy"`
+	// Aggregate ICE candidate counters over all live voice sessions, for
+	// diagnosing a call that never connects.
+	ICERelayCandidates uint64               `json:"iceRelayCandidates"`
+	ICEHostCandidates  uint64               `json:"iceHostCandidates"`
+	Bytes              voiceBytesStatus     `json:"bytes"`
+	Active             int                  `json:"activeVoices"`
+	Voices             []voiceSessionStatus `json:"voices"`
 
 	TURNRunning       bool   `json:"turnRunning"`
 	TURNURL           string `json:"turnUrl,omitempty"`
@@ -1421,6 +1465,7 @@ func (m *voiceManager) status() hostVoiceStatus {
 		Listener:          m.handle,
 		State:             "idle",
 		ICE:               "",
+		ICEPolicy:         "controller-relay",
 		TURNRunning:       turnRunning,
 		TURNURL:           turnURL,
 		TURNAuthOK:        m.turnAuthOK.Load(),
@@ -1458,8 +1503,13 @@ func (m *voiceManager) status() hostVoiceStatus {
 		vs.UplinkFrames = v.uplinkFrames.Load()
 		vs.WriteErrors = v.writeErrors.Load()
 		vs.RemoteTracks = v.remoteTracks.Load()
+		vs.ICERelayCandidates = v.relayCandidates.Load()
+		vs.ICEHostCandidates = v.hostCandidates.Load()
+		vs.ICECandidates = vs.ICERelayCandidates + vs.ICEHostCandidates
 		vs.SSRC = v.ssrc
 		st.Voices = append(st.Voices, vs)
+		st.ICERelayCandidates += vs.ICERelayCandidates
+		st.ICEHostCandidates += vs.ICEHostCandidates
 		if st.Session == "" || v.sessionID == activeID {
 			st.State = vs.State
 			st.ICE = vs.ICE

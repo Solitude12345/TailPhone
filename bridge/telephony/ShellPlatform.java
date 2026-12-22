@@ -358,20 +358,46 @@ public final class ShellPlatform {
     }
 
     <T> T querySms(String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
+        return queryExternal("sms", "content://sms", "SMS", columns, query, reader);
+    }
+
+    /**
+     * Query content://call_log/calls through the same shell-delegated provider handle used
+     * for SMS. CallLog is protected by READ_CALL_LOG; a SecurityException raised by the
+     * provider is unwrapped and rethrown so the caller can report permission_required
+     * instead of silently returning an empty page.
+     */
+    <T> T queryCallLog(String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
+        return queryExternal("call_log", "content://call_log/calls", "Call log", columns, query, reader);
+    }
+
+    private <T> T queryExternal(String authority, String uri, String label, String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
         IBinder token = new Binder();
         Object holder = activityManager.getClass().getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
-            .invoke(activityManager, "sms", 0, token, "phone-telephony");
-        if (holder == null) throw new IllegalStateException("SMS Provider unavailable");
+            .invoke(activityManager, authority, 0, token, "phone-telephony");
+        if (holder == null) throw new IllegalStateException(label + " provider unavailable");
         try {
             Object provider = holder.getClass().getField("provider").get(holder);
             Method method = provider.getClass().getMethod("query", AttributionSource.class, Uri.class, String[].class, Bundle.class, Class.forName("android.os.ICancellationSignal"));
-            try (Cursor cursor = (Cursor) method.invoke(provider, attribution, Uri.parse("content://sms"), columns, query, null)) {
-                if (cursor == null) throw new IllegalStateException("SMS query returned null");
+            Cursor result;
+            try {
+                result = (Cursor) method.invoke(provider, attribution, Uri.parse(uri), columns, query, null);
+            } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                // Reflection hides the provider's own failure (SecurityException for a
+                // missing READ_* permission, IllegalArgumentException for an unknown
+                // column). Surface the real cause so callers can react to it.
+                Throwable cause = wrapped.getCause();
+                if (cause instanceof Exception) throw (Exception) cause;
+                if (cause instanceof Error) throw (Error) cause;
+                throw wrapped;
+            }
+            try (Cursor cursor = result) {
+                if (cursor == null) throw new IllegalStateException(label + " query returned null");
                 return reader.read(cursor);
             }
         } finally {
             activityManager.getClass().getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
-                .invoke(activityManager, "sms", token, 0);
+                .invoke(activityManager, authority, token, 0);
         }
     }
     android.app.PendingIntent receipt(BiConsumer<Intent, Integer> callback) throws Exception {

@@ -22,6 +22,22 @@ data class TailnetStatus(
     val message: String,
     val bridgeAvailable: Boolean,
     val driverId: String? = null,
+    /**
+     * 设备身份 seed 的保护等级：
+     *  - `"keystore"`：Android Keystore AES-GCM 保护；
+     *  - `"software-file"`：Keystore 不可用时的显式降级（应用私有目录 0600 文件）；
+     *  - `"unavailable"`：身份尚不存在或无法判定（**不是**「未知」的同义词，界面应提示不可用）；
+     *  - null：驱动不可用，根本没有本地身份。
+     */
+    val identityProtection: String? = null,
+    /**
+     * 身份子系统的失败原因（身份损坏、Keystore 失效、迁移未完成等）。
+     * 与 [identityProtection] 同时上报：只报 `"unavailable"` 而不给原因会让现场无法排查。
+     * 只含异常类名与固定文案，**不含 seed/密钥/路径外的敏感信息**。
+     */
+    val identityError: String? = null,
+    /** 旧明文身份文件删除失败（迁移不完整），磁盘上仍残留一份明文身份。 */
+    val identityMigrationIncomplete: Boolean = false,
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "state" to state.wire,
@@ -31,6 +47,9 @@ data class TailnetStatus(
         "message" to message,
         "bridgeAvailable" to bridgeAvailable,
         "driver" to driverId,
+        "identityProtection" to identityProtection,
+        "identityError" to identityError,
+        "identityMigrationIncomplete" to identityMigrationIncomplete,
     )
 }
 
@@ -45,6 +64,25 @@ data class TailnetStatus(
  */
 interface TailnetDriver {
     val id: String
+
+    /**
+     * 设备身份 seed 的保护等级（`"keystore"` / `"software-file"` / `"unavailable"`）。
+     *
+     * 实现约束：
+     *  - **不得有副作用**——状态查询不能顺手创建新身份；
+     *  - 必须如实返回，不得把「身份损坏/不可用」美化成一个真实等级；
+     *  - 无法判定时返回 `"unavailable"`，具体原因通过 [identityError] 上报。
+     */
+    val identityProtection: String?
+        get() = null
+
+    /** 身份子系统的失败原因（可为 null）。同样不得有副作用。 */
+    val identityError: String?
+        get() = null
+
+    /** 旧明文身份文件是否残留（迁移不完整）。 */
+    val identityMigrationIncomplete: Boolean
+        get() = false
 
     /** 查询节点当前状态；必须真实反映驱动内部状态。 */
     fun status(nodeName: String): TailnetStatus

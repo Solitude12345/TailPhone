@@ -740,4 +740,332 @@ const Map<String, String> kEnExactC = <String, String>{
   '授权范围未能生效。': 'The authorization change did not take effect.',
   '至少要保留一项权限；要完全取消这台主控的访问，请使用「撤销授权」。':
       'Keep at least one permission; to remove this controller entirely, use "Revoke".',
+  // 存储信息、系统通话记录、节点私钥保护与 Web 预览占位说明。
+  '存储': 'Storage',
+  '已用 {0} / 共 {1}': '{0} used / {1} total',
+  'Keystore 保护': 'Keystore protected',
+  '软件文件（Keystore 不可用）': 'Software file (Keystore unavailable)',
+  '节点私钥保护': 'Node key protection',
+  '节点私钥由 Android Keystore 内的 AES-256-GCM 密钥加密，明文不落盘。':
+      'The node key is encrypted with an AES-256-GCM key inside the Android Keystore; '
+          'plaintext never touches disk.',
+  'Keystore 不可用：节点私钥以软件文件形式保存，安全性已降级。':
+      'Keystore unavailable: the node key is kept in a software file, which is a security downgrade.',
+  '尚未探测到节点私钥的保护方式。': 'The node key protection mode has not been detected yet.',
+  '已接来电': 'Answered call',
+  '呼出': 'Outgoing',
+  '方向未知': 'Unknown direction',
+  '读取被控端的系统通话记录': 'Read the Host system call log',
+  '来自被控端系统通话记录': 'From the Host system call log',
+  '仅本机会话内记录': 'Local session records only',
+  '还没有系统通话记录': 'No system call log yet',
+  '被控端的系统通话记录为空，或读取通话记录权限尚未授予。':
+      'The Host system call log is empty, or the call log permission has not been granted.',
+  '无法读取系统通话记录。': 'Unable to read the system call log.',
+  '被控手机当前离线，无法读取系统通话记录。':
+      'The Host is offline; the system call log cannot be read.',
+  '预览模式没有真实的系统通话记录。': 'Preview mode has no real system call log.',
+  '只有主控可以读取被控端的系统通话记录。': 'Only the Controller can read the Host system call log.',
+  '尚未连接被控手机。': 'No Host is connected yet.',
+  'Web 预览不支持远程屏幕控制': 'Remote screen control is not supported in the Web preview',
+  'Web 预览不支持远程屏幕控制，请在 Android 主控端使用该功能。':
+      'Remote screen control is not supported in the Web preview; use it from the Android controller.',
+  '远程屏幕需要 Android 主控端的原生 WebSocket 与 WebRTC 解码通道，请在 Android 主控端使用该功能。':
+      'Remote screen needs the native WebSocket and WebRTC decode path of the Android controller; '
+          'use it from the Android controller.',
+  // 局域网直连的明文风险提示（LAN 模式无 TLS），以及锁屏下的接听确认软结果。
+  '跳过 Tailnet，托管直接监听 TCP 8443；明文直连（无 TLS），仅限可信局域网，不会经过 Tailnet 加密。':
+      'Skips the Tailnet and listens on TCP 8443. Plaintext direct connection (no TLS), trusted LANs '
+          'only; traffic is not encrypted by the Tailnet.',
+  '开启局域网直连？': 'Enable LAN direct connection?',
+  '局域网直连会跳过 Tailnet，控制面直接监听 TCP 8443，而且没有 TLS：'
+      '配对码与信令都以明文在局域网内传输，同网段的其他人可能读到或抢注。'
+      '仅在你信任当前网络（例如家里的 Wi-Fi）时开启；公共 Wi-Fi、公司或访客网络下请保持关闭。':
+      'LAN direct connection skips the Tailnet and listens on TCP 8443 without TLS: the pairing code '
+          'and signalling travel in plaintext across the LAN, so others on the same network may read '
+          'or hijack them. Enable it only on a network you trust (for example your home Wi-Fi); keep '
+          'it off on public, corporate or guest Wi-Fi.',
+  '仍然开启': 'Enable anyway',
+  '已开启局域网直连（明文，无 TLS）；仅限可信局域网。':
+      'LAN direct connection is on (plaintext, no TLS); trusted LANs only.',
+  '设备仍处于锁屏，解锁后将自动进入通话界面。':
+      'The device is still locked; the call screen opens automatically after you unlock it.',
+  // 身份保护三态、迁移残留与诊断字段；应用锁/横幅文案的准确性修正。
+  '身份不可用': 'Identity unavailable',
+  '节点身份当前不可用：旧明文身份尚未迁移，或 Keystore 密文无法解密。':
+      'The node identity is currently unavailable: the old plaintext identity has not been migrated, '
+          'or the Keystore ciphertext cannot be decrypted.',
+  '旧的明文身份文件未能删除：磁盘上可能同时存在密文与明文私钥。请卸载重装或手动清理该文件后再继续使用。':
+      'The old plaintext identity file could not be deleted: both the encrypted and the plaintext key '
+          'may exist on disk. Reinstall the app or remove that file manually before continuing.',
+  '身份错误详情': 'Identity error detail',
+  '身份迁移': 'Identity migration',
+  '明文身份文件未删除': 'Plaintext identity file not deleted',
+  '已完成': 'Completed',
+  '进入时用生物识别/锁屏凭据验证，系统横幅不含正文、号码或验证码':
+      'Unlocks with biometrics or your screen lock; system banners never include message text, '
+          'numbers or verification codes',
+  '离开 60 秒后再次进入、冷启动或锁屏需验证；锁屏状态下从通知接听不会解除应用锁，设备已解锁时才会进入通话界面。':
+      'Verification is required after 60 seconds away, on cold start or when the screen is locked. '
+          'Answering from a notification while the device is locked does not unlock the app; the call '
+          'screen opens only once the device is unlocked.',
+  '上次从通知接听时设备仍处于锁屏，应用锁没有解除；解锁后会重新确认一次。':
+      'The device was still locked when you answered from the notification, so the app lock stayed on; '
+          'it is confirmed again after you unlock.',
+
+  // ---- 应用内更新（版本更新）、关于信息与使用帮助页面（中文原文即键） ----
+  '查询更新失败。':
+      'Update check failed.',
+  '下载中断，请重试。':
+      'Download interrupted. Please try again.',
+  '安装更新 v{0}':
+      'Install update v{0}',
+  '系统会弹出安装确认。\n1. 如果提示「未知来源应用」，请允许 TailPhone 安装应用；\n2. 在系统安装界面点击「安装」，等待完成；\n3. 安装完成后打开新版即可，原有配对与设置会保留。\n\n更新包需与当前安装使用同一签名；若安装被拒绝，请确认安装包来自本项目的 GitHub Releases。':
+      'The system will ask you to confirm the install.\n1. If prompted about unknown source apps, allow TailPhone to install apps.\n2. Tap Install in the system installer and wait for it to finish.\n3. Open the new version when done; your pairings and settings are kept.\n\nThe package must be signed the same way as the installed app; if installation is refused, make sure the package came from this project\'s GitHub Releases.',
+  '继续安装':
+      'Continue install',
+  '已打开系统安装界面，请按提示完成安装。':
+      'The system installer is open; follow its prompts to finish.',
+  '需要允许安装未知应用':
+      'Allow installing unknown apps',
+  'Android 需要你允许 TailPhone 安装应用，才能完成本次更新。点击「去设置」打开对应开关，允许后返回此处再次点击「安装更新」。':
+      'Android needs your permission for TailPhone to install apps before this update can finish. Tap Open settings to switch it on, then come back and tap Install update again.',
+  '去设置':
+      'Open settings',
+  '安装包已被清理，请重新检查更新。':
+      'The downloaded package has been cleared. Check for updates again.',
+  '无法启动系统安装程序，请稍后重试。':
+      'Could not launch the system installer. Please try again.',
+  '打开发布页':
+      'Open release page',
+  '预览构建':
+      'Preview build',
+  '正式构建':
+      'Production build',
+  '版本更新':
+      'Software update',
+  '从 GitHub Releases 获取最新版本，自动匹配构建类型与 CPU 架构后下载并引导安装':
+      'Fetch the latest version from GitHub Releases, match your build type and CPU architecture, then download and guide the install',
+  '检查中…':
+      'Checking…',
+  '下载中…':
+      'Downloading…',
+  '检查更新':
+      'Check for updates',
+  '安装更新':
+      'Install update',
+  '查看发布页':
+      'View release page',
+  '更新包来自本项目的 GitHub Releases。下载会先写入应用私有缓存并校验大小/摘要；安装由 Android 系统安装器完成，需你确认并允许「安装未知应用」。':
+      'Update packages come from this project\'s GitHub Releases. Downloads go to the app\'s private cache and are checked for size and digest; installation is handled by the Android system installer, so you must confirm and allow install unknown apps.',
+  '正在读取版本信息…':
+      'Reading version info…',
+  '当前为预览构建或 Web 预览，不支持应用内更新。请在 Android 正式构建中使用；正式版可从 GitHub Releases 获取。':
+      'This is a preview build or the Web preview, where in-app updates are unavailable. Use an Android production build; official releases are published on GitHub Releases.',
+  '正在从 GitHub 检查最新版本…':
+      'Checking GitHub for the latest version…',
+  '已是最新版本。':
+      'You are on the latest version.',
+  '发现新版本 v{0}，但没有适配当前设备（{1} · {2}）的安装包。':
+      'New version v{0} is available, but no package matches this device ({1} · {2}).',
+  '发现新版本 v{0}，正在下载…':
+      'New version v{0} found; downloading…',
+  '新版本 v{0} 已下载，可以安装。':
+      'New version v{0} has been downloaded and is ready to install.',
+  '更新失败。':
+      'Update failed.',
+  '同一 APK 既能做主控，也能做被控：被控端共享短信、通话与屏幕，主控端远程收发与操作。':
+      'One APK works as both Controller and Host: the Host shares SMS, calls and its screen; the Controller reads, sends and operates them remotely.',
+  '传输：Tailnet 直连（内置 tsnet 节点或系统 Tailnet），也支持同局域网内的明文直连。':
+      'Transport: direct over a Tailnet (built-in tsnet node or system Tailnet), or a plaintext LAN link on the same network.',
+  '短信：全量分页收件箱，按设备 / SIM / 号码归档；发送短信并接收送达回执。':
+      'SMS: a fully paginated inbox grouped by device / SIM / number; send SMS and receive delivery receipts.',
+  '通话：拨号、接听、挂断、实时通话状态，以及来自被控端系统的通话记录。':
+      'Calls: dial, answer, hang up, live call state, and a call log sourced from the Host system.',
+  '语音：WebRTC + PCMU，主控端固定为 relay-only ICE，经被控端自身 Tailnet TURN 中继，DTLS-SRTP 加密。':
+      'Voice: WebRTC + PCMU; the Controller is pinned to relay-only ICE and traverses the TURN server on the Host\'s own Tailnet address, encrypted with DTLS-SRTP.',
+  '远程控制：H.264 屏幕镜像（MediaCodec，优先硬件编码并支持软件回退）、点击 / 拖动 / 导航键与 ASCII 文本输入。':
+      'Remote control: H.264 screen mirroring (MediaCodec; hardware preferred, with software fallback), tap / drag / navigation keys and ASCII text input.',
+  '隐私：生物识别应用锁（冷启动 / 后台超过 60 秒 / 灭屏）与无内容通知；锁屏接听不会解除应用锁。':
+      'Privacy: biometric app lock (cold start / more than 60 s in the background / screen-off) and content-free notifications; answering from a lock-screen notification never unlocks the app.',
+  '配对绑定被控端公钥与由其派生的节点身份；内置 Tailnet 传输下还会校验 tsnet 的 WhoIs 节点身份。':
+      'Pairing binds the Host public key and the node identity derived from it; on the built-in Tailnet transport the tsnet WhoIs node identity is verified as well.',
+  '每条命令都在被控端按当前权限集逐条校验；撤销配对或改权限立即生效。':
+      'Every command is authorised on the Host against the current permission set; revoking a pairing or changing permissions takes effect immediately.',
+  '设备私钥由 Android Keystore 加密保存；Keystore 不可用时会显式降级并在诊断页提示。':
+      'The device private key is encrypted by the Android Keystore; if the Keystore is unavailable the app degrades explicitly and reports it on the diagnostics page.',
+  '局域网直连没有 TLS，仅限可信局域网；公共 Wi-Fi 下请使用 Tailnet。':
+      'LAN direct connections have no TLS and are for trusted LANs only; use the Tailnet on public Wi-Fi.',
+  '应用内更新只从本项目的 GitHub Releases 读取版本信息并下载安装包，校验大小与（发布提供的）SHA-256 摘要。':
+      'In-app updates only read version data and download packages from this project\'s GitHub Releases, checking size and the SHA-256 digest when the release provides one.',
+  'TailPhone 应用源码为本项目原创，版权所有 © 2026 TailPhone，受仓库根 LICENSE 约束。':
+      'TailPhone application source is original to this project, Copyright © 2026 TailPhone, and governed by the LICENSE at the repository root.',
+  '字体：Manrope、JetBrains Mono、Noto Sans SC，均采用 SIL Open Font License 1.1。':
+      'Fonts: Manrope, JetBrains Mono, Noto Sans SC, licensed under the SIL Open Font License 1.1.',
+  'Flutter 依赖：flutter_riverpod、go_router、shared_preferences、qr_flutter、mobile_scanner、material_ui、flutter_webrtc、crypto。':
+      'Flutter packages: flutter_riverpod, go_router, shared_preferences, qr_flutter, mobile_scanner, material_ui, flutter_webrtc, crypto.',
+  'Go 依赖：tailscale.com、pion/turn、pion/webrtc、pion/ice、coder/websocket、golang.org/x/mobile 等。':
+      'Go modules: tailscale.com, pion/turn, pion/webrtc, pion/ice, coder/websocket, golang.org/x/mobile and others.',
+  '完整第三方组件与许可说明见仓库根目录的 THIRD_PARTY_NOTICES.md。':
+      'See THIRD_PARTY_NOTICES.md at the repository root for the complete list of third-party components and licences.',
+  '项目地址':
+      'Project address',
+  '第三方与许可':
+      'Third-party and licences',
+  '版本与构建':
+      'Version and build',
+  '构建类型':
+      'Build type',
+  'CPU 架构':
+      'CPU architecture',
+  '系统':
+      'System',
+  '更新来源':
+      'Update source',
+  '它能做什么':
+      'What it can do',
+  '一个 APK 覆盖主控与被控两种角色':
+      'One APK covers both the Controller and the Host roles',
+  '隐私与安全':
+      'Privacy and security',
+  '关键安全属性的实现方式':
+      'How the key security properties are implemented',
+  '帮助与许可':
+      'Help and licences',
+  '使用帮助':
+      'Help',
+  '激活、配对、功能说明与常见问题':
+      'Activation, pairing, feature guide and FAQ',
+  '打开项目主页':
+      'Open project home',
+  '字体、Flutter 与 Go 依赖许可摘要':
+      'Licence summary for fonts, Flutter and Go dependencies',
+  '版权所有 © 2026 TailPhone · 应用源码为本项目原创，第三方组件遵循各自许可。':
+      'Copyright © 2026 TailPhone. Application source is original to this project; third-party components remain under their own licences.',
+  '按下面的顺序完成准备、托管与配对，就可以在主控端使用短信、通话、加密语音与屏幕控制。':
+      'Follow the steps below to prepare the devices, start hosting and pair them; then the Controller can use SMS, calls, encrypted voice and screen control.',
+  '1. 开始之前':
+      '1. Before you start',
+  '需要两台 Android 12 及以上、arm64-v8a 的手机，并安装同一个 TailPhone APK。同一 APK 同时具备「主控端」与「被控端」两种角色。':
+      'You need two Android 12+ phones with arm64-v8a and the same TailPhone APK. One APK serves both as the Controller and as the Host.',
+  '两台设备需要能互相访问：可分别登录同一个内置 tsnet Tailnet，也可由主控端通过系统 Tailnet 直连，或只使用同一可信局域网内的明文直连。':
+      'Both devices must be able to reach each other: join both to the same built-in tsnet tailnet, or let the Controller connect over a system Tailnet, or use plaintext direct LAN on the same trusted network.',
+  '被控端建议完成一次特权激活（ADB、Shizuku 或 root）；未激活时会退回公开 API 子集：可收发短信、拨号、接听、挂断、读取通话记录，但没有通话语音，也不能切卡。':
+      'On the Host, do the one-time privileged activation (ADB, Shizuku or root) if you can; without it the app falls back to the public API subset: SMS send/receive, dial, answer, hang up and call log, but no call voice and no SIM switching.',
+  '2. 第 1 步：配置被控端 Host':
+      '2. Step 1: set up the Host',
+  '打开 TailPhone，选择「被控端 Host」。':
+      'Open TailPhone and choose Host.',
+  '在 Tailnet 页面登录内置 tsnet 节点（浏览器授权，或填写 Tailnet 的 authKey）；也可以在设置 → 内置 Tailnet 里改用系统 Tailnet 直连或局域网直连。':
+      'On the Tailnet page, sign in to the built-in tsnet node (browser login, or paste a Tailnet authKey). You can also switch to system Tailnet or direct LAN under Settings → Built-in Tailnet.',
+  '在概览页开启「托管」。被控端可随时暂停托管；暂停后立即拒绝新命令，并关闭远程会话与媒体。':
+      'Turn on Hosting on the overview page. The Host can pause hosting at any time; pausing immediately rejects new commands and closes remote sessions and media.',
+  '在「授权」页可以查看特权激活状态与当前可用能力；按提示授予通知、电话等运行时权限。':
+      'The Authorization page shows the privileged activation state and current capabilities; grant notification, telephony and other runtime permissions when prompted.',
+  '3. 第 2 步：激活特权桥（推荐）':
+      '3. Step 2: activate the privileged bridge (recommended)',
+  'ADB：在能力面板复制激活命令，在电脑上通过 USB 执行一次（am instrument 命令会给出完整参数）。设备重启后需要重新执行。':
+      'ADB: copy the activation command from the capability panel and run it once from a computer over USB (the am instrument command includes all arguments). It must be run again after a device reboot.',
+  'Shizuku：安装并启动 Shizuku，授权 TailPhone；Shizuku 可提供多数电话能力，但无法采集通话语音。':
+      'Shizuku: install and start Shizuku, then authorize TailPhone. Shizuku provides most telephony capabilities but cannot capture call audio.',
+  'root：在能力面板点击 root 自动激活，重启后无需电脑。':
+      'root: tap root activation in the capability panel; after a reboot no computer is needed.',
+  '没有特权时，界面会明确标注处于公开 API 模式以及缺失的能力，不会假装已激活。':
+      'Without privileges the UI clearly marks public API mode and the missing capabilities; it never pretends to be activated.',
+  '4. 第 3 步：配对':
+      '4. Step 3: pair',
+  '在被控端「授权」页生成二维码：一次性配对码，默认 2 分钟有效，过期请重新生成。':
+      'On the Host authorization page, generate the QR code: a single-use pairing code valid for 2 minutes by default; regenerate it when it expires.',
+  '在主控端「设备」页点击 +，扫描二维码（也可以粘贴二维码文本）。':
+      'On the Controller Devices page tap + and scan the QR code (or paste its text).',
+  '被控端会收到待确认的配对请求。核对设备名称，勾选要授予的权限后点击批准；主控端随后会自动完成配对。':
+      'The Host receives a pending pairing request. Check the device name, tick the permissions to grant and tap Approve; the Controller then completes pairing automatically.',
+  '配对绑定被控端的公钥（以及由公钥派生的节点身份）；内置 tsnet 传输还会与 Tailscale 的 WhoIs 节点身份强绑定。':
+      'Pairing binds the Host public key (and the node identity derived from it); the built-in tsnet transport is additionally pinned to the Tailscale WhoIs node identity.',
+  '权限按需授予：短信读取、短信发送、通话控制、通话语音、远程屏幕控制、通话记录等。可在设备详情随时修改权限或撤销配对。':
+      'Grant permissions as needed: SMS read, SMS send, call control, call voice, screen control, call log and more. You can change permissions or revoke a pairing from the device details at any time.',
+  '5. 日常使用':
+      '5. Day-to-day use',
+  '短信：主控端底部「信息」标签。收件箱按设备、SIM 与号码归档，支持搜索、发送与送达回执；长短信由系统自动分段。':
+      'SMS: the Messages tab on the Controller. The inbox is grouped by device, SIM and number; it supports search, sending and delivery receipts; long SMS is split by the system automatically.',
+  '通话：底部「电话」拨号盘或设备详情拨出；被控端来电会出现在主控端，可接听或拒接，并支持实时通话状态、挂断与通话记录。':
+      'Calls: dial from the Phone tab or from device details; incoming calls on the Host appear on the Controller for answering or declining, with live call state, hang-up and call log.',
+  '通话记录：来自被控端的系统通话记录，需要授予 call.log 权限；没有该权限或旧版被控端时，只显示本次会话内的本地记录。':
+      'Call log: sourced from the Host system call log and requires the call.log permission; without it, or on an older Host, only local records from this session are shown.',
+  '加密语音：通话时使用 WebRTC + PCMU，媒体只走被控端自身 Tailnet 地址上的 TURN（主控端固定为 relay-only ICE），并以 DTLS-SRTP 加密。需要授予「通话语音」权限。':
+      'Encrypted voice: calls use WebRTC + PCMU; media only goes through the TURN server on the Host\'s own Tailnet address (the Controller is pinned to relay-only ICE) and is encrypted with DTLS-SRTP. Requires the call voice permission.',
+  '远程控制：设备详情 → 远程控制。主控端通过 H.264 镜像被控端屏幕（优先硬件编码，缺失时自动回退软件编码并显示当前编码器），支持点击、拖动、返回 / Home / 最近任务与 ASCII 文本输入；需要授予 screen.control 权限。':
+      'Remote control: device details → Remote control. The Controller mirrors the Host screen over H.264 (hardware encoder preferred; falls back to software when unavailable and shows the active codec), and supports tap, drag, back / Home / recents keys and ASCII text input; requires the screen.control permission.',
+  '应用锁与隐私：在设置中开启应用锁。冷启动、离开超过 60 秒或灭屏后需要生物识别 / 锁屏凭据；锁屏时从通知接听不会解除应用锁。系统通知横幅不含短信正文、号码或验证码，也不含来电号码。':
+      'App lock and privacy: enable the app lock in Settings. A cold start, more than 60 seconds away, or screen-off requires biometric / lock-screen credentials; answering from a notification while locked does not unlock the app. Notification banners never carry SMS text, numbers or verification codes, nor incoming-call numbers.',
+  'Web 预览只是演示壳：没有语音、没有远程控制、没有应用锁与通知，所有数据都是内置演示数据。':
+      'The Web preview is a demo shell only: no voice, no remote control, no app lock or notifications; all data is built-in demo data.',
+  '6. 版本更新与帮助':
+      '6. Updates and help',
+  '设置 → 版本更新：自动从本项目的 GitHub Releases 查询最新版本，按当前构建类型（正式 / 预览）与 CPU 架构匹配对应安装包，发现新版本后自动下载并引导安装。':
+      'Settings → Software update checks this project\'s GitHub Releases for the latest version, matches the package to the current build type (production / preview) and CPU architecture, then downloads it and guides the install.',
+  '安装时 Android 会请求「安装未知应用」权限；允许 TailPhone 安装应用后返回重试即可。更新包必须与已安装版本使用同一签名。':
+      'During installation Android asks for the install unknown apps permission; allow TailPhone to install apps, then come back and try again. The update package must be signed like the installed version.',
+  '应用内更新不会影响已有的配对、角色与设置；升级完成后两端应保持同一版本。':
+      'An in-app update keeps existing pairings, roles and settings; after upgrading, both ends should stay on the same version.',
+  '协议采用严格校验：请同时升级被控端与主控端，否则新字段可能导致旧端拒绝整条响应。':
+      'The protocol is strictly validated: upgrade the Host and the Controller together, otherwise new fields may make an old peer reject an entire response.',
+  '7. 常见问题':
+      '7. FAQ',
+  '「Tailnet 离线」或无法连接？先确认被控端已开启托管并在线；主控端需已加入同一 Tailnet，或在设置中开启系统 Tailnet 直连 / 局域网直连。':
+      'Tailnet offline or cannot connect? Make sure the Host has hosting enabled and is online; the Controller must be on the same Tailnet, or enable system Tailnet direct / LAN direct in Settings.',
+  '为什么没有通话语音？公开 API 模式没有语音通道，且需授予「通话语音」权限、被控端 Tailnet 地址上的 TURN 可达。':
+      'Why is there no call voice? Public API mode has no voice channel; you also need the call voice permission and a reachable TURN on the Host Tailnet address.',
+  '收不到新短信通知？检查系统通知权限是否被关闭；公开 API 模式下新短信通过轮询发现，可能比特权模式慢几秒。':
+      'Not getting new SMS notifications? Check that system notification permission is enabled; in public API mode new SMS is found by polling and may lag a few seconds behind privileged mode.',
+  '远程控制黑屏或没有画面？确认已授予 screen.control；被控端处于锁屏时不会注入输入；Web 预览不支持远程控制。':
+      'Remote control is black or has no picture? Confirm the screen.control permission; input is not injected while the Host screen is locked; the Web preview has no remote control.',
+  '后台经常断开？在设置 → 后台存活中把 TailPhone 加入电池优化白名单，并允许厂商自启动。':
+      'Disconnecting in the background? Add TailPhone to the battery optimisation allowlist under Settings → Background survival, and allow vendor auto-start.',
+  '应用更新失败？确认网络能访问 GitHub；若提示未知来源请按引导授权；摘要或大小校验失败时删除后重新下载。':
+      'Update failed? Make sure the network can reach GitHub; allow unknown sources if prompted; delete and download again if the digest or size check fails.',
+  '应用锁无法验证？应用锁使用系统 BiometricPrompt，也接受设备锁屏凭据（PIN / 图案 / 密码）。':
+      'Cannot verify the app lock? It uses the system BiometricPrompt and also accepts the device screen-lock credential (PIN / pattern / password).',
+  '8. 安全建议':
+      '8. Security tips',
+  '只在可信设备与可信网络中配对；一次性配对码不要截图分享给他人。':
+      'Pair only with devices and networks you trust; do not share a screenshot of a single-use pairing code.',
+  '局域网直连是明文 TCP、没有 TLS，配对令牌也在明文链路上传输；只在可信局域网中使用，公共 Wi-Fi 下请使用 Tailnet。':
+      'LAN direct uses plaintext TCP without TLS, and the pairing token travels over it in plaintext; use it only on a trusted LAN, and use the Tailnet on public Wi-Fi.',
+  '定期检查已授权主控并撤销不再使用的主控端；被控端不用时暂停托管。':
+      'Review authorised Controllers from time to time and revoke any you no longer use; pause hosting on the Host when it is not needed.',
+  '只从本项目的 GitHub Releases 安装更新；不要安装来源不明的 APK，也不要向任何人透露 authKey。':
+      'Install updates only from this project\'s GitHub Releases; do not install APKs from unknown sources, and never reveal your authKey.',
+  'TailPhone · 一个 APK，同时做主控与被控。':
+      'TailPhone · one APK, both Controller and Host.',
+  'GitHub API 请求受限（未登录时每小时最多 60 次），请稍后再试。':
+      'GitHub API rate limit reached (60 requests per hour without signing in). Please try again later.',
+  '查询 GitHub 失败（HTTP {0}）。':
+      'GitHub request failed (HTTP {0}).',
+  'GitHub 返回了无法解析的数据。':
+      'GitHub returned data that could not be parsed.',
+  '仓库还没有发布任何版本。':
+      'The repository has not published any releases yet.',
+  '连接 GitHub 超时，请稍后重试。':
+      'Connecting to GitHub timed out. Please try again.',
+  '无法连接 GitHub，请检查网络后重试。':
+      'Cannot reach GitHub. Check your network and try again.',
+  '下载安装包失败（HTTP {0}）。':
+      'Downloading the package failed (HTTP {0}).',
+  '安装包大小校验失败，请重试。':
+      'Package size check failed. Please try again.',
+  '安装包校验失败，请重试。':
+      'Package digest check failed. Please try again.',
+  '写入下载文件失败，请检查存储空间。':
+      'Could not write the download file. Check free storage.',
+  '帮助与关于':
+      'Help and about',
+  '快速上手、常见问题与版本信息':
+      'Quick start, FAQ and version information',
+  '版本信息、隐私安全与第三方许可':
+      'Version information, privacy and third-party licences',
+  '安装包无效或与本应用不匹配，请重新检查更新。':
+      'The package is invalid or does not match this app. Check for updates again.',
+  '该安装包版本不高于当前版本，无需更新。':
+      'This package is not newer than the installed version; no update is needed.',
 };
