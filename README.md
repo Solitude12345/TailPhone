@@ -1,5 +1,7 @@
 # TailPhone
 
+**English** · [简体中文](README.zh-CN.md)
+
 Turn an Android phone into a remotely managed **Host** over your own Tailnet: read and
 send SMS, place and answer calls, and mirror + control its screen from a **Controller**
 device — with an end-to-end encrypted voice channel and a biometric app lock.
@@ -222,12 +224,27 @@ with a real release keystore before any public release.
 - The wire protocol is strictly validated, so the Host and the Controller must be
   upgraded together; see *Protocol compatibility* above.
 
-## License and third parties
+## License and third-party notices
 
-- TailPhone's own source is proprietary; see [`LICENSE`](LICENSE).
-- Third-party components bundled with or linked by the app — fonts, Flutter packages,
-  Go modules and build tooling — remain under their respective licenses and are listed,
-  with their license file paths, in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-- The Java telephony core under `bridge/telephony/` currently carries **no copyright or
-  license header**, and its upstream origin is not recorded in this repository. No
-  license notice is claimed for those files; see section 4 of the notices file.
+**TailPhone is proprietary software.** Copyright (c) 2026 TailPhone. All rights reserved.
+Public availability of this repository is not a grant of rights: no permission is given
+to copy, modify, distribute, sublicense, sell or otherwise use TailPhone's original code
+or assets without the prior written permission of the copyright holder. See
+[`LICENSE`](LICENSE) for the full terms.
+
+| Part | License |
+| --- | --- |
+| TailPhone application source and original assets | Proprietary — All rights reserved ([`LICENSE`](LICENSE)) |
+| Fonts: Manrope, JetBrains Mono, Noto Sans SC | SIL Open Font License 1.1; license files ship in `app/assets/fonts/OFL-*.txt` |
+| Flutter/Dart packages, Go modules and build tooling | Their respective licenses — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
+| `bridge/telephony/` Java telephony core | No copyright or license header and no recorded upstream origin; no license is claimed here (see section 4 of the notices) |
+
+Third-party components are **not** covered by the TailPhone license; nothing in
+[`LICENSE`](LICENSE) restricts the rights granted to you by their own licenses. The
+complete list, with license file paths, is in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+TailPhone is an independent project and is not affiliated with or endorsed by Tailscale
+Inc. "Tailscale" and other third-party names are trademarks of their respective owners.
+
+For licensing or permission requests, contact the repository owner through GitHub.

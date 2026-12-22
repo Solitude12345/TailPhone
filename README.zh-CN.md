@@ -1,5 +1,7 @@
 # TailPhone
 
+[English](README.md) · **简体中文**
+
 把一台 Android 手机变成通过你自己的 Tailnet 远程托管的 **被控端（Host）**：读取与发送短信、
 拨打与接听电话，并在 **主控端（Controller）** 上镜像并直接操作它的屏幕 —— 语音通道端到端加密，
 并带生物识别应用锁。
@@ -182,8 +184,20 @@ debug 构建、`flutter run` 与 Web 预览默认使用用于截图的演示数�
 
 ## 版权与第三方
 
-- TailPhone 自身源码为专有代码，见 [`LICENSE`](LICENSE)。
-- 随应用打包或链接的第三方组件（字体、Flutter 依赖、Go 模块、构建工具）各自遵循其原有许可，
-  清单与许可文件路径见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-- `bridge/telephony/` 下的 Java 电话核心文件目前**没有任何版权或许可头**，其上游来源在本仓库中
-  也没有记录。这里不为这些文件主张任何许可声明；详见该清单第 4 节。
+**TailPhone 为专有软件。** 版权所有 © 2026 TailPhone，保留所有权利。
+公开本仓库并不等于授予任何权利：未经版权持有人事先书面许可，不得复制、修改、分发、
+再许可、出售或以其他方式使用 TailPhone 的原创代码与原创资源。完整条款见 [`LICENSE`](LICENSE)。
+
+| 部分 | 许可 |
+| --- | --- |
+| TailPhone 应用源码与原创资源 | 专有 — 保留所有权利（[`LICENSE`](LICENSE)） |
+| 字体：Manrope、JetBrains Mono、Noto Sans SC | SIL Open Font License 1.1；许可文件位于 `app/assets/fonts/OFL-*.txt` |
+| Flutter/Dart 依赖、Go 模块与构建工具 | 各自原有许可，见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
+| `bridge/telephony/` Java 电话核心 | 没有任何版权或许可头，也没有记录上游来源；这里不为这些文件主张许可（见该清单第 4 节） |
+
+第三方组件**不**受 TailPhone 许可约束；[`LICENSE`](LICENSE) 中的任何内容都不限制这些组件自身许可
+所赋予的权利。完整清单与许可文件路径见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+TailPhone 是独立项目，与 Tailscale Inc. 没有关联，也未获其背书；相关商标归各自权利人所有。
+
+如需取得使用许可，请通过 GitHub 联系仓库所有者。
