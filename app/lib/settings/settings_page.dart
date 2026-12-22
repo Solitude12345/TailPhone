@@ -1,0 +1,825 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app_providers.dart';
+import '../domain/models.dart';
+import '../domain/tailphone_controller.dart';
+import '../l10n/l10n.dart';
+import '../shared/brand.dart';
+import '../shared/components.dart';
+import '../theme/app_theme.dart';
+
+class SettingsPage extends ConsumerWidget {
+  const SettingsPage({super.key});
+
+  void _back(BuildContext context, DeviceRole? role) {
+    if (context.canPop()) {
+      context.pop();
+      return;
+    }
+    if (role == DeviceRole.host) {
+      context.go('/host/overview');
+    } else if (role == DeviceRole.client) {
+      context.go('/client/devices');
+    } else {
+      context.go('/');
+    }
+  }
+
+Future<void> _editAuthKey(BuildContext context, TailPhoneController controller) async {
+  final input = TextEditingController(text: controller.authKey);
+  final result = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const TpText('tailnet authKey'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const TpText('留空则加入 Tailnet 时走浏览器授权；填入 tskey-auth-… 则直接注册，适合无人值守。key 只保存在本机，不随 APK 分发。'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: input,
+            autofocus: true,
+            obscureText: true,
+            decoration: const InputDecoration(hintText: 'tskey-auth-…'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(dialogContext).pop(null), child: const TpText('取消')),
+        TextButton(onPressed: () => Navigator.of(dialogContext).pop(input.text), child: const TpText('保存')),
+      ],
+    ),
+  );
+  if (result == null) return;
+  await controller.setAuthKey(result);
+  if (!context.mounted) return;
+  showTpSnack(context, result.trim().isEmpty ? '已清除 authKey，下次走浏览器授权。' : '已保存 authKey。');
+}
+Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
+    final controller = ref.read(appControllerProvider);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const TpText('退出内置 Tailnet？'),
+        content: const TpText(
+          '退出后，所连接的备用机会立即离线，远程托管也会关闭。业务配对关系与授权列表会保留，'
+          '节点身份与登录状态从本机清除；重新加入 Tailnet 后才能继续连接。',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const TpText('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const TpText('退出 Tailnet'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await controller.logoutTailnet();
+    if (!context.mounted) return;
+    showTpSnack(context, '已退出 Tailnet。业务配对信息保留，加入后可重新连接。');
+    context.go('/tailnet');
+  }
+
+  Future<void> _simulateIncomingCall(BuildContext context, WidgetRef ref) async {
+    final controller = ref.read(appControllerProvider);
+    final device = controller.deviceById('work');
+    final sim = device?.activeSims.firstOrNull;
+    if (device == null || sim == null) {
+      showTpSnack(context, '工作机当前不可用，无法模拟来电。', error: true);
+      return;
+    }
+    final call = await controller.simulateIncomingCall(
+      hostId: 'work',
+      profileId: sim.id,
+      address: '+8613912345678',
+    );
+    if (!context.mounted) return;
+    showTpSnack(
+      context,
+      call == null
+          ? '模拟来电失败：请确认工作机在线并已授权通话。'
+          : (controller.activeCall == null
+              ? '工作机来电已响铃。返回设备页可选择接听或拒接。'
+              : '工作机来电已加入待接列表；当前通话音频不会被抢占。'),
+      error: call == null,
+    );
+  }
+
+  Future<void> _simulateIncomingSms(BuildContext context, WidgetRef ref) async {
+    final controller = ref.read(appControllerProvider);
+    final result = await controller.simulateIncomingSms(
+      hostId: 'travel',
+      profileId: 'sim1',
+      address: '+447700900222',
+      body: 'Vodafone: Your new verification code is 608214. Never share it.',
+    );
+    if (!context.mounted) return;
+    showTpSnack(
+      context,
+      result.ok ? '海外机收到新的验证码短信。前往统一收件箱查看，原机和原卡归属保持不变。' : (result.message ?? '模拟短信失败。'),
+      error: !result.ok,
+    );
+  }
+
+  Future<void> _toggleHomeConnection(BuildContext context, WidgetRef ref, TailPhoneDevice device) async {
+    final controller = ref.read(appControllerProvider);
+    final result = device.online
+        ? await controller.simulateDeviceDisconnect(device.hostId)
+        : await controller.reconnectDevice(device.hostId);
+    if (!context.mounted) return;
+    showTpSnack(
+      context,
+      result.message ?? (result.ok ? '已更新家用机连接状态。' : '操作未完成。'),
+      error: !result.ok,
+    );
+  }
+
+  Future<void> _toggleAppLock(BuildContext context, TailPhoneController controller, bool enable) async {
+    if (controller.appLockBusy) return;
+    final result = enable ? await controller.enableAppLock() : await controller.disableAppLock();
+    if (!context.mounted) return;
+    if (result.ok) {
+      showTpSnack(context, enable ? '应用锁已开启。' : '应用锁已关闭。');
+      return;
+    }
+    if (enable && result.biometricEnrollmentMissing) {
+      showTpSnack(context, '尚未录入可用的强生物识别，请先在系统设置中录入指纹或人脸。', error: true);
+      await controller.openBiometricSettings();
+      return;
+    }
+    showTpSnack(context, result.message ?? '应用锁设置未完成。', error: true);
+  }
+
+  Future<void> _requestNotifications(BuildContext context, TailPhoneController controller) async {
+    final result = await controller.requestPostNotifications();
+    if (!context.mounted) return;
+    if (result.granted) {
+      showTpSnack(context, '通知权限已授予。');
+      return;
+    }
+    if (result.notificationsBlocked) {
+      showTpSnack(context, '通知横幅已被系统关闭，请在系统通知设置中开启。', error: true);
+      await controller.openNotificationSettings();
+      return;
+    }
+    if (result.permanentlyDenied) {
+      showTpSnack(context, '通知权限已被拒绝，请在系统通知设置中开启。', error: true);
+      await controller.openNotificationSettings();
+      return;
+    }
+    showTpSnack(context, result.message ?? '未授予通知权限。', error: true);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    final c = context.tp;
+    final role = controller.role;
+    final otherRole = role == DeviceRole.client ? DeviceRole.host : DeviceRole.client;
+    final tailnet = controller.tailnet;
+    final blockers = controller.activeInteractionSummary;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            TpPageHeader(
+              title: '设置',
+              eyebrow: 'TAILPHONE SETTINGS',
+              onBack: () => _back(context, role),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 36),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SectionTitle(
+                          title: '本机角色',
+                          subtitle: '同一 APK、同一包名；切换只由本机用户发起',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 46,
+                                    height: 46,
+                                    decoration: BoxDecoration(
+                                      color: role == DeviceRole.host ? c.accentSoft : c.primarySoft,
+                                      borderRadius: BorderRadius.circular(15),
+                                    ),
+                                    child: Icon(
+                                      role == DeviceRole.host ? Icons.account_tree_rounded : Icons.devices_rounded,
+                                      size: 23,
+                                      color: role == DeviceRole.host ? c.accent : c.primary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        TpText(
+                                          role == null ? '尚未选择角色' : '${role.title} · ${role.subtitle}',
+                                          style: context.texts.titleMedium,
+                                        ),
+                                        const SizedBox(height: 3),
+                                        TpText(
+                                          role == DeviceRole.client
+                                              ? '主控不启动特权进程，也不会接受其他手机的控制请求。'
+                                              : (role == DeviceRole.host
+                                                  ? '只托管本机。关闭远程托管后，不会接受任何主控连接。'
+                                                  : '首次启动默认关闭远程托管。'),
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (role != null) ...[
+                                const SizedBox(height: 13),
+                                if (blockers.blocked)
+                                  Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(color: c.warningSoft, borderRadius: BorderRadius.circular(12)),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Icon(Icons.hourglass_top_rounded, size: 15, color: c.warning),
+                                        const SizedBox(width: 7),
+                                        Expanded(
+                                          child: TpText(
+                                            '当前有活动中的通话、来电、切卡或未决短信。切换前需先处理，系统不会自动挂断或重发。',
+                                            style: context.texts.bodySmall?.copyWith(color: c.warning, height: 1.5, fontSize: 12),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey('settings-switch-role-button'),
+                                    onPressed: () => context.push('/role-switch?target=${otherRole.wireName}'),
+                                    icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                                    label: TpText('切换为「${otherRole.title} · ${otherRole.subtitle}」'),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '隐私与应用锁',
+                          subtitle: '进入时用生物识别/锁屏凭据验证，系统横幅不显示短信正文或号码',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: c.primarySoft,
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Icon(Icons.fingerprint_rounded, size: 23, color: c.primary),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        TpText('应用锁', style: context.texts.titleSmall),
+                                        const SizedBox(height: 3),
+                                        TpText(
+                                          !controller.appLockStatusKnown
+                                              ? '当前环境无法读取锁状态，仅正式原生桥可用。'
+                                              : (controller.appLockEnabled
+                                                  ? '已开启 · 离开 60 秒后再次进入、冷启动或锁屏需验证'
+                                                  : '未开启 · 进入应用时不会要求验证'),
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.45),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    key: const ValueKey('app-lock-switch'),
+                                    value: controller.appLockEnabled,
+                                    onChanged: controller.appLockBusy
+                                        ? null
+                                        : (value) => _toggleAppLock(context, controller, value),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              TpText(
+                                '离开 60 秒后再次进入、冷启动或锁屏需验证；通知内接听除外；可用锁屏凭据兜底。',
+                                style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
+                              ),
+                              if (controller.appLockStatusKnown && !controller.postNotificationsGranted) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(color: c.warningSoft, borderRadius: BorderRadius.circular(12)),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Icon(Icons.notifications_off_outlined, size: 15, color: c.warning),
+                                          const SizedBox(width: 7),
+                                          Expanded(
+                                            child: TpText(
+                                              '未授予通知权限，新短信与来电不会显示系统横幅。',
+                                              style: context.texts.bodySmall?.copyWith(color: c.warning, height: 1.5, fontSize: 12),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      FilledButton.tonalIcon(
+                                        key: const ValueKey('app-lock-notifications-button'),
+                                        onPressed: () => _requestNotifications(context, controller),
+                                        icon: const Icon(Icons.notifications_active_outlined, size: 17),
+                                        label: const TpText('开启通知'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              if (controller.appLockStatusKnown && !controller.notificationsEnabled) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TpText(
+                                        '通知横幅已被系统关闭，请在系统通知设置中开启。',
+                                        style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.45),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      key: const ValueKey('app-lock-notification-settings'),
+                                      onPressed: () => controller.openNotificationSettings(),
+                                      child: const TpText('通知设置'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '外观',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.palette_outlined, size: 18, color: c.primary),
+                                  const SizedBox(width: 8),
+                                  TpText('主题模式', style: context.texts.titleSmall),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final preference in ThemePreference.values)
+                                    ChoicePill<ThemePreference>(
+                                      label: preference.label,
+                                      selected: controller.themePreference == preference,
+                                      icon: preference == ThemePreference.system
+                                          ? Icons.brightness_auto_rounded
+                                          : (preference == ThemePreference.light
+                                              ? Icons.light_mode_outlined
+                                              : Icons.dark_mode_outlined),
+                                      onTap: () => controller.setThemePreference(preference),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '语言',
+                          subtitle: '默认跟随手机系统语言；仅提供简体中文与英文',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.translate_rounded, size: 18, color: c.primary),
+                                  const SizedBox(width: 8),
+                                  TpText('界面语言', style: context.texts.titleSmall),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final language in AppLanguage.values)
+                                    ChoicePill<AppLanguage>(
+                                      label: language.labelFor(AppL10n.effective),
+                                      selected: controller.languagePreference == language,
+                                      icon: language == AppLanguage.system
+                                          ? Icons.smartphone_rounded
+                                          : (language == AppLanguage.zh
+                                              ? Icons.translate_rounded
+                                              : Icons.language_rounded),
+                                      onTap: () => controller.setLanguagePreference(language),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              TpText(
+                                AppL10n.preference.value == AppLanguage.system
+                                    ? tr('当前系统语言：{0}', [AppL10n.effective.labelFor(AppL10n.effective)])
+                                    : tr('已固定为{0}', [AppL10n.effective.labelFor(AppL10n.effective)]),
+                                style: context.texts.bodySmall?.copyWith(color: c.inkMuted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '后台存活',
+                          subtitle: '国产 ROM 会限制后台与息屏网络，这里集中处理能自动完成的部分',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.battery_saver_outlined, size: 18, color: c.primary),
+                                  const SizedBox(width: 8),
+                                  TpText('保持通话与托管不被系统清理', style: context.texts.titleSmall),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              TpText(
+                                '通话或托管期间会持有 Wi-Fi 高性能锁与部分唤醒锁，并在网络切换时让节点重新枚举网卡；'
+                                '电池优化白名单与厂商自启动开关需要你在系统设置里手动放行。',
+                                style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  FilledButton.tonalIcon(
+                                    onPressed: () async {
+                                      final result = await controller
+                                          .nativeInvoke('requestIgnoreBatteryOptimizations');
+                                      if (!context.mounted) return;
+                                      showTpSnack(
+                                        context,
+                                        result?['granted'] == true ? '已加入电池优化白名单。' : '已打开系统设置，请选择“不受限制”。',
+                                      );
+                                    },
+                                    icon: const Icon(Icons.battery_charging_full_rounded, size: 18),
+                                    label: const TpText('电池优化白名单'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () async {
+                                      final result = await controller.nativeInvoke('openAutoStartSettings');
+                                      if (!context.mounted) return;
+                                      showTpSnack(
+                                        context,
+                                        result?['opened'] == 'app_details'
+                                            ? '未找到厂商自启动页，已打开应用详情；请手动允许自启动与后台运行。'
+                                            : '已打开厂商自启动设置，请允许 TailPhone 自启动。',
+                                      );
+                                    },
+                                    icon: const Icon(Icons.settings_suggest_outlined, size: 18),
+                                    label: const TpText('厂商自启动设置'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '内置 Tailnet',
+                          subtitle: '与业务配对分开管理，退出节点不等于撤销设备授权',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 42,
+                                    height: 42,
+                                    decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(14)),
+                                    child: Icon(Icons.hub_rounded, size: 21, color: c.primary),
+                                  ),
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        TpText(
+                                          tailnet.nodeName.isEmpty ? '尚未创建节点' : tailnet.nodeName,
+                                          style: context.texts.titleSmall?.copyWith(fontFamily: 'JetBrainsMono', fontSize: 13),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        TpText(
+                                          tailnet.phase.isOnline
+                                              ? '${tailnet.nodeIp ?? '分配中'} · 身份已持久化'
+                                              : (tailnet.message ?? '加入同一个 Tailnet 后才能连接设备。'),
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.45),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  TpBadge(
+                                    tailnet.phase.label,
+                                    tone: tailnet.phase.isOnline ? TpBadgeTone.success : TpBadgeTone.neutral,
+                                    dense: true,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () => _editAuthKey(context, controller),
+                                      icon: const Icon(Icons.vpn_key_outlined, size: 17),
+                                      label: TpText(controller.authKey.isEmpty ? '填写 authKey' : 'authKey 已保存'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        TpText('局域网直连', style: context.texts.titleSmall),
+                                        const SizedBox(height: 2),
+                                        TpText(
+                                          '跳过 Tailnet，托管直接监听 TCP 8443；适合有 subnet router 或同一局域网。',
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.4),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: controller.lanOnly,
+                                    onChanged: (value) => controller.setLanOnly(value),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        TpText('系统 Tailnet 直连', style: context.texts.titleSmall),
+                                        const SizedBox(height: 2),
+                                        TpText(
+                                          '主控端经系统级 tailnet（如 Clash 内嵌 Tailscale）直达本机，无需主控 App 自行入网；仍用一次性配对码 + 设备公钥鉴权。',
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.4),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: controller.systemTailnet,
+                                    onChanged: (value) => controller.setSystemTailnet(value),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () {
+                                        _back(context, role);
+                                        if (!tailnet.phase.isOnline && role != null) context.go('/tailnet');
+                                      },
+                                      icon: Icon(tailnet.phase.isOnline ? Icons.badge_outlined : Icons.login_rounded, size: 17),
+                                      label: TpText(tailnet.phase.isOnline ? '节点已在线' : '前往登录'),
+                                    ),
+                                  ),
+                                  if (tailnet.phase != TailnetPhase.unjoined) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed: () => _logoutTailnet(context, ref),
+                                        style: OutlinedButton.styleFrom(foregroundColor: c.danger),
+                                        icon: const Icon(Icons.logout_rounded, size: 17),
+                                        label: const TpText('退出 Tailnet'),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (controller.isDemo) ...[
+                          const SizedBox(height: 24),
+                          SectionTitle(
+                            title: '预览事件',
+                            subtitle: '仅预览构建可用，用来验证多机并发与隔离行为',
+                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                          ),
+                          if (role == DeviceRole.client && tailnet.phase.isOnline)
+                            _PreviewControls(
+                              controller: controller,
+                              onCall: () => _simulateIncomingCall(context, ref),
+                              onSms: () => _simulateIncomingSms(context, ref),
+                              onToggleHome: () => _toggleHomeConnection(context, ref, controller.deviceById('home')!),
+                            )
+                          else
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: c.surfaceRaised,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(color: c.border),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.science_outlined, size: 18, color: c.inkMuted),
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: TpText(
+                                      role == DeviceRole.host
+                                          ? '被控端的模拟入口已分布在概览、授权与号码页：模拟 ADB 激活、模拟主控扫码与演示切卡。'
+                                          : '切换到主控并加入 Tailnet 后，可在这里模拟来电、短信与单机断线。',
+                                      style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.6),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                        const SizedBox(height: 24),
+                        SectionTitle(
+                          title: '关于 TailPhone',
+                          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                        ),
+                        TpCard(
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  const BrandMark(size: 42),
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const BrandLockup(compact: true, showBadge: false),
+                                        const SizedBox(height: 4),
+                                        TpText(
+                                          '一个 APK，同时做主控与被控。\n把备用机的号码，带到主力机手边。',
+                                          style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              const Divider(),
+                  TpInfoRow(label: '版本', value: '0.1.0 · build 1'),
+                              const Divider(),
+                              TpInfoRow(label: '应用标识', value: 'app.tailphone.direct', mono: true),
+                              const Divider(),
+                              TpInfoRow(label: 'Direct 协议', value: 'v3 · WebSocket over Tailnet', mono: true),
+                              const Divider(),
+                              TpInfoRow(label: '运行模式', value: controller.isDemo ? '交互预览（本地模拟）' : '生产原生桥'),
+                              const Divider(),
+                              TpInfoRow(label: '首版平台', value: 'Android 12+ · arm64-v8a'),
+                              const Divider(),
+                              TpInfoRow(label: '内置字体', value: 'Manrope / JetBrainsMono / NotoSansSC · SIL OFL'),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Center(
+                          child: TpText(
+                            '切换角色不会卸载应用，也不会重装；旧会话、通知与特权桥会被回收。',
+                            textAlign: TextAlign.center,
+                            style: context.texts.bodySmall?.copyWith(color: c.inkFaint, fontSize: 11.5, height: 1.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewControls extends StatelessWidget {
+  const _PreviewControls({
+    required this.controller,
+    required this.onCall,
+    required this.onSms,
+    required this.onToggleHome,
+  });
+
+  final TailPhoneController controller;
+  final VoidCallback onCall;
+  final VoidCallback onSms;
+  final VoidCallback onToggleHome;
+
+  @override
+  Widget build(BuildContext context) {
+    final home = controller.deviceById('home');
+    return TpCard(
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+      child: Column(
+        children: [
+          TpActionTile(
+            key: const ValueKey('preview-incoming-call'),
+            icon: Icons.phone_callback_rounded,
+            title: '模拟工作机来电',
+            subtitle: controller.activeCall == null ? '让工作机 SIM 2 响铃，可在设备页选择接听' : '加入待接列表，不打断当前通话与音频路由',
+            onTap: onCall,
+            tone: TpBadgeTone.accent,
+          ),
+          const Divider(indent: 16, endIndent: 16),
+          TpActionTile(
+            key: const ValueKey('preview-incoming-sms'),
+            icon: Icons.sms_outlined,
+            title: '模拟海外机验证码短信',
+            subtitle: '写入统一收件箱并增加该线路未读数，不影响其他设备',
+            onTap: onSms,
+            tone: TpBadgeTone.info,
+          ),
+          const Divider(indent: 16, endIndent: 16),
+          TpActionTile(
+            key: const ValueKey('preview-home-connection'),
+            icon: home?.online ?? false ? Icons.wifi_off_rounded : Icons.wifi_rounded,
+            title: home?.online == false ? '重新连接家用机' : '模拟家用机掉线',
+            subtitle: home?.online == false
+                ? '恢复在线并先同步快照；旧来电不会重新响铃'
+                : '只影响家用机；其未决短信记为结果未知，其他 Host 保持正常',
+            onTap: onToggleHome,
+            tone: TpBadgeTone.warning,
+          ),
+        ],
+      ),
+    );
+  }
+}

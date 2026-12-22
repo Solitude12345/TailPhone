@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TailPhone 的网络流量全部发生在私有 Tailnet（WireGuard 已端到端加密）内部：
+    - 控制面 / 媒体信令：由 Go tsnet 提供，走 TLS WebSocket（wss://<host>:8443）；
+    - 远程控制屏幕通道：host Go 在自身 tsnet 地址上监听 :8444，是 tsnet 内部的
+      明文 WebSocket（ws://<host-tsnet-ip>:8444），并额外要求一次性 Bearer 票据。
+
+  Android 的明文策略同样约束 Flutter 的 dart:io：在 usesCleartextTraffic=false 时
+  WebSocket.connect 会直接抛 "Insecure HTTP is not allowed by platform"。因此这里
+  显式允许明文，作用范围仅限本应用自己的网络请求，且这些请求只指向已配对的被控端
+  Tailnet 地址。本应用不访问任何第三方 HTTP 服务，也不访问公网明文地址。
+
+  不改成 wss 的原因：host 的屏幕端口不持有可信证书；在 Tailnet 内部再套一层自签名
+  TLS 只会增加复杂度，而链路已经被 WireGuard 加密。若将来需要面向非 Tailnet 场景，
+  应改为带证书指纹固定的 wss。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

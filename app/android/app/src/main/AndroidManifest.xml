@@ -1,0 +1,157 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 网络与 Tailnet 节点（普通进程） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 后台存活：请求加入电池优化白名单；厂商自启动开关只能由用户手动放行。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 角色/前台服务/通知 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 刻意不声明 USE_FULL_SCREEN_INTENT：来电只用 HIGH 渠道 heads-up，绝不抢屏，
+         也就没有 fullScreenIntent 免验证入口。声明一个用不到的敏感权限只会扩大攻击面。 -->
+    <!-- 应用锁使用 platform BiometricPrompt（普通权限，无运行时弹窗）。 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <!-- 电话/短信能力（仅被控角色经 ADB 激活后的特权桥使用；运行时按需授权） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- 公开 API 通道拨号需要 CALL_PHONE；特权通道用 PhoneAccountHandle 拨号，同样需要它作为兜底。 -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+
+    <!-- 明确不申请：BIND_VPN_SERVICE / SYSTEM_ALERT_WINDOW；Tailnet 不占用系统 VPN 槽位。 -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+    <application
+        android:name=".TailPhoneApplication"
+        android:label="TailPhone"
+        android:icon="@mipmap/ic_tailphone"
+        android:roundIcon="@mipmap/ic_tailphone"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="true"
+        android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="false"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <!-- 普通进程 app.tailphone.direct：Flutter UI、节点、服务、通知都在这里 -->
+        <activity
+            android:name=".MainActivity"
+            android:process="app.tailphone.direct"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 主控前台保活：仅 role=client 时可启动 -->
+        <service
+            android:name=".service.ControllerForegroundService"
+            android:stopWithTask="false"
+            android:process="app.tailphone.direct"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- 被控前台托管协调：仅 role=host 且显式开启托管且激活后启动；电话特权桥在 :privileged -->
+        <service
+            android:name=".service.HostService"
+            android:stopWithTask="false"
+            android:process="app.tailphone.direct"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="hosting_privileged_telephony_bridge_coordination" />
+        </service>
+
+        <!-- 开机/升级只做清理与失效旧代次，绝不启动前台服务 -->
+        <receiver
+            android:name=".role.BootReceiver"
+            android:process="app.tailphone.direct"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 仅接收本应用 PendingIntent 发出的来电动作；exported=false -->
+        <receiver
+            android:name=".notify.CallActionReceiver"
+            android:process="app.tailphone.direct"
+            android:exported="false" />
+
+        <!-- 同 UID / shell(uid 2000) 的受控 Binder 交接点；权限 + 运行时 UID/角色/代次三重校验 -->
+        <provider
+            android:name=".host.BridgeProvider"
+            android:process="app.tailphone.direct"
+            android:authorities="${applicationId}.bridge"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:grantUriPermissions="false" />
+
+        <!-- Shizuku 官方要求的 ContentProvider：只接收 Shizuku/Sui 服务端投递过来的 binder。
+             类名是 rikka.shizuku.ShizukuProvider（包名 rikka.shizuku；dev.rikka.shizuku 只是 Maven groupId）。
+             authorities 固定为 ${applicationId}.shizuku，权限用 INTERACT_ACROSS_USERS_FULL 阻止普通应用访问。
+             multiprocess=false：Shizuku 授权只在宿主进程有效；:privileged 进程如需 Shizuku
+             还需 ShizukuProvider.enableMultiProcessSupport()（当前不需要，该进程走 instrumentation）。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- 特权进程 app.tailphone.direct:privileged：不初始化 Flutter/节点/数据库 -->
+        <service
+            android:name=".PrivilegeAnchor"
+            android:process=":privileged"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <!-- Flutter embedding v2（缺少此 meta-data 会被 Flutter 工具判定为已删除的 v1 embedding） -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+
+    <!-- 仅 shell 可启动；目标进程固定为 :privileged -->
+    <instrumentation
+        android:name=".HostInstrumentation"
+        android:targetPackage="app.tailphone.direct"
+        android:targetProcesses="app.tailphone.direct:privileged"
+        android:label="TailPhoneHostBridge" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+</manifest>

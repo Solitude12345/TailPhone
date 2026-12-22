@@ -1,0 +1,25 @@
+# Local build/test scratch
+*.test
+*.out
+*.exe
+*.dll
+*.so
+*.dylib
+coverage.*
+/tmp/
+/.cache/
+/gomobile-work-*/
+/state/
+/preview-state/
+
+# Generated AAR: keep the final deliverable, ignore everything else in dist/
+/dist/*
+!/dist/tailbridge.aar
+!/dist/README.md
+
+# IDE / OS noise
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store

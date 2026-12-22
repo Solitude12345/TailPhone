@@ -1,0 +1,35 @@
+{
+    "name": "TailPhone · 多机电话与短信中枢",
+    "short_name": "TailPhone",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#051613",
+    "theme_color": "#0B302B",
+    "description": "一个 APK 同时做主控与被控，通过内置 Tailnet 连接多台备用机，接听电话、收发短信。",
+    "orientation": "any",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
