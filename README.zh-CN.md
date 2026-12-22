@@ -184,20 +184,19 @@ debug 构建、`flutter run` 与 Web 预览默认使用用于截图的演示数�
 
 ## 版权与第三方
 
-**TailPhone 为专有软件。** 版权所有 © 2026 TailPhone，保留所有权利。
-公开本仓库并不等于授予任何权利：未经版权持有人事先书面许可，不得复制、修改、分发、
-再许可、出售或以其他方式使用 TailPhone 的原创代码与原创资源。完整条款见 [`LICENSE`](LICENSE)。
+**TailPhone 以 MIT License 开源。** 版权所有 © 2026 TailPhone。
+任何人都可以自由使用、复制、修改、合并、发布、分发、再许可和出售 TailPhone 的原创代码与资源，
+只要在副本或实质性部分中保留版权声明与许可声明。完整条款见 [`LICENSE`](LICENSE)。
 
 | 部分 | 许可 |
 | --- | --- |
-| TailPhone 应用源码与原创资源 | 专有 — 保留所有权利（[`LICENSE`](LICENSE)） |
+| TailPhone 应用源码与原创资源 | MIT（[`LICENSE`](LICENSE)） |
 | 字体：Manrope、JetBrains Mono、Noto Sans SC | SIL Open Font License 1.1；许可文件位于 `app/assets/fonts/OFL-*.txt` |
 | Flutter/Dart 依赖、Go 模块与构建工具 | 各自原有许可，见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
-| `bridge/telephony/` Java 电话核心 | 没有任何版权或许可头，也没有记录上游来源；这里不为这些文件主张许可（见该清单第 4 节） |
+| `bridge/telephony/` Java 电话核心 | 随仓库以 MIT License 提供；文件本身没有版权或许可头，上游来源尚待确认（见该清单第 4 节） |
 
-第三方组件**不**受 TailPhone 许可约束；[`LICENSE`](LICENSE) 中的任何内容都不限制这些组件自身许可
-所赋予的权利。完整清单与许可文件路径见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+第三方组件仍遵循各自原有许可；MIT License 不替代这些许可，[`LICENSE`](LICENSE) 中的任何内容
+都不限制这些组件自身许可所赋予的权利。完整清单与许可文件路径见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 TailPhone 是独立项目，与 Tailscale Inc. 没有关联，也未获其背书；相关商标归各自权利人所有。
-
-如需取得使用许可，请通过 GitHub 联系仓库所有者。

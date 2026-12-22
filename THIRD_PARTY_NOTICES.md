@@ -1,9 +1,9 @@
 # Third-party notices
 
-TailPhone itself is proprietary (see [`LICENSE`](LICENSE)). It bundles, links
-against, or is built with the third-party components listed below. Each one
-remains under its own license; nothing in the TailPhone license restricts the
-rights those licenses grant you.
+TailPhone itself is licensed under the MIT License (see [`LICENSE`](LICENSE)).
+It bundles, links against, or is built with the third-party components listed
+below. Each one remains under its own license; nothing in the MIT license
+restricts the rights those licenses grant you.
 
 This file records what the repository actually contains. Where a component's
 license file is missing or its provenance is unverified, that is stated as such
@@ -102,12 +102,12 @@ Status of their provenance and licensing, as verified in this repository:
 - The upstream project these files were migrated from is **not recorded** in the
   repository.
 
-Therefore: no license is asserted here for these files, and no claim is made
-that a license notice is present in their file headers. If an upstream origin is
-identified later, the corresponding copyright and license text must be added to
-this section and, where required, to the files themselves. Until then these
-files should be treated as first-party code of this repository, subject to
-`LICENSE`, with their origin **to be confirmed**.
+Therefore, these files are distributed as part of this repository under the MIT
+License (see `LICENSE`), but no claim is made that a copyright or license notice
+is present in their file headers, and their upstream provenance remains
+unconfirmed. If an upstream origin is identified later, the corresponding
+copyright and license text must be added to this section and, where required,
+to the files themselves.
 
 ## 5. Build tooling
 

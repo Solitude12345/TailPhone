@@ -1,65 +1,21 @@
-TailPhone Proprietary License
-Version 1.0 (2026-12-23)
+MIT License
 
-Copyright (c) 2026 TailPhone. All rights reserved.
+Copyright (c) 2026 TailPhone
 
-This repository and the software it contains — including its source code,
-object code, documentation, build scripts, designs and original assets
-(collectively, the "Software") — are proprietary to the copyright holder and
-are made publicly available on a source-available basis for viewing and
-evaluation only.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. No license granted
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-   The Software is NOT open-source software. No license, express or implied, is
-   granted to copy, modify, distribute, publish, sublicense, sell, rent, lease,
-   or otherwise use the Software, in whole or in part, without the prior written
-   permission of the copyright holder. Public availability of this repository
-   is not a grant of any such permission. All rights not expressly granted are
-   reserved.
-
-2. Third-party components
-
-   The Software bundles, links against, or is built with third-party components
-   (fonts, Flutter/Dart packages, Go modules, and build tooling) that remain
-   under their own licenses and are NOT covered by the terms above. Those
-   components, and the license files shipped with them, are listed in
-   THIRD_PARTY_NOTICES.md. Nothing in this file modifies or restricts the rights
-   granted to you by those third-party licenses.
-
-   The Java telephony core under bridge/telephony/ currently carries no
-   copyright or license header, and its upstream origin is not recorded in this
-   repository. No license notice is claimed for those files; see section 4 of
-   THIRD_PARTY_NOTICES.md.
-
-3. No warranty
-
-   The Software is provided "AS IS", without warranty of any kind, express or
-   implied, including but not limited to the warranties of merchantability,
-   fitness for a particular purpose and noninfringement. No warranty is given
-   that the Software will be error-free, secure, or fit for any particular use.
-
-4. Limitation of liability
-
-   In no event shall the copyright holder or contributors be liable for any
-   claim, damages or other liability, whether in an action of contract, tort or
-   otherwise, arising from, out of or in connection with the Software or the use
-   or other dealings in the Software. This limitation applies to the maximum
-   extent permitted by applicable law.
-
-5. Trademarks
-
-   TailPhone is an independent project and is not affiliated with or endorsed
-   by Tailscale Inc. "Tailscale", "Tailnet" and other third-party names are
-   trademarks of their respective owners. No trademark license is granted by
-   this file.
-
-6. Licensing enquiries
-
-   For commercial licensing, redistribution permission or any other use not
-   permitted by this notice, contact the repository owner through GitHub
-   (https://github.com/Solitude12345/TailPhone).
-
-This file intentionally does not select an open-source license for the
-first-party code: the project is proprietary unless the copyright holder states
-otherwise in writing.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

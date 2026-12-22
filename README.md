@@ -226,25 +226,23 @@ with a real release keystore before any public release.
 
 ## License and third-party notices
 
-**TailPhone is proprietary software.** Copyright (c) 2026 TailPhone. All rights reserved.
-Public availability of this repository is not a grant of rights: no permission is given
-to copy, modify, distribute, sublicense, sell or otherwise use TailPhone's original code
-or assets without the prior written permission of the copyright holder. See
-[`LICENSE`](LICENSE) for the full terms.
+**TailPhone is released under the MIT License.** Copyright (c) 2026 TailPhone.
+You are free to use, copy, modify, merge, publish, distribute, sublicense and sell
+copies of TailPhone's original code and assets, provided the copyright notice and
+permission notice are retained in all copies or substantial portions. See
+[`LICENSE`](LICENSE) for the full text.
 
 | Part | License |
 | --- | --- |
-| TailPhone application source and original assets | Proprietary — All rights reserved ([`LICENSE`](LICENSE)) |
+| TailPhone application source and original assets | MIT ([`LICENSE`](LICENSE)) |
 | Fonts: Manrope, JetBrains Mono, Noto Sans SC | SIL Open Font License 1.1; license files ship in `app/assets/fonts/OFL-*.txt` |
 | Flutter/Dart packages, Go modules and build tooling | Their respective licenses — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
-| `bridge/telephony/` Java telephony core | No copyright or license header and no recorded upstream origin; no license is claimed here (see section 4 of the notices) |
+| `bridge/telephony/` Java telephony core | Included under the repository's MIT License; the files carry no copyright/license header and their upstream origin is unconfirmed (see section 4 of the notices) |
 
-Third-party components are **not** covered by the TailPhone license; nothing in
-[`LICENSE`](LICENSE) restricts the rights granted to you by their own licenses. The
-complete list, with license file paths, is in
+Third-party components remain under their own licenses; the MIT license does not
+replace them, and nothing in [`LICENSE`](LICENSE) restricts the rights they grant.
+The complete list, with license file paths, is in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 TailPhone is an independent project and is not affiliated with or endorsed by Tailscale
 Inc. "Tailscale" and other third-party names are trademarks of their respective owners.
-
-For licensing or permission requests, contact the repository owner through GitHub.
