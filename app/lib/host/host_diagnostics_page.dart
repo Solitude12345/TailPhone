@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_providers.dart';
 import '../domain/models.dart';
 import '../domain/tailphone_controller.dart';
+import '../settings/app_build_info.dart';
 import '../shared/components.dart';
 import '../theme/app_theme.dart';
 
@@ -32,7 +33,7 @@ class HostDiagnosticsPage extends ConsumerWidget {
       'simSwitchPhase=${host.simSwitchPhase.name}',
       'authorizedDevices=${host.authorizedDevices.length}',
       'pendingPairs=${host.pendingPairs.length}',
-      'appVersion=0.1.0',
+      'appVersion=$kAppVersionName',
     ];
     return lines.join('\n');
   }
@@ -326,7 +327,7 @@ class HostDiagnosticsPage extends ConsumerWidget {
                     const Divider(),
                     TpInfoRow(label: '已授权主控', value: '${host.authorizedDevices.length} 台'),
                     const Divider(),
-                    const TpInfoRow(label: '应用版本', value: 'TailPhone 0.1.0'),
+                    TpInfoRow(label: '应用版本', value: 'TailPhone $kAppVersionName'),
                   ],
                 ),
               ),

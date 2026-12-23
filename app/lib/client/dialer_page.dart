@@ -405,7 +405,7 @@ class _RouteCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     TpText(
-                      '${sim.carrier} · ${sim.networkType} · ${device.quality.label}',
+                      '${sim.carrier} · ${sim.networkType} · ${device.pathLabel}',
                       style: context.texts.bodySmall?.copyWith(color: c.inkMuted, fontSize: 11.5),
                     ),
                   ],

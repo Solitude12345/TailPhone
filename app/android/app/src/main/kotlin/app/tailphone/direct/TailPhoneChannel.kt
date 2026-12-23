@@ -26,6 +26,7 @@ import app.tailphone.direct.power.PowerKeeper
 import app.tailphone.direct.privilege.RootActivationChannel
 import app.tailphone.direct.privilege.ShizukuPrivilege
 import app.tailphone.direct.role.RoleManager
+import app.tailphone.direct.service.ControllerForegroundService
 import app.tailphone.direct.service.HostService
 import app.tailphone.direct.tailnet.ClientControlPlane
 import app.tailphone.direct.tailnet.NetworkMonitor
@@ -503,7 +504,8 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
             "logoutTailnet" -> TailnetController.get(app).logout()
 
             // 只建节点身份、不入网：系统 Tailnet / 局域网直连的主控端握手要用设备公钥。
-            "ensureLocalNode" -> TailnetController.get(app).ensureLocalNode(
+            // 主控直连只需要设备身份；不要启动未入网的完整 tsnet（会持续重试登录耗电耗流量）。
+            "ensureLocalNode" -> TailnetController.get(app).ensureLocalIdentity(
                 Args.optionalString(args, "nodeName") ?: "",
             )
 
@@ -616,8 +618,26 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 (args["limit"] as? Int) ?: 32,
             )
 
+            // 应用层 ping/pong RTT（毫秒）；Go 侧原生消费 pong，不依赖 Dart 的轮询节拍。
+            "clientPing" -> ClientControlPlane.get().ping(
+                (args["timeoutMs"] as? Number)?.toLong() ?: 1500L,
+            )
+
+            "clientStatus" -> ClientControlPlane.get().status()
+
+            "setControllerBackgroundMode" -> {
+                ControllerForegroundService.setBackgroundMode(app, Args.bool(args, "background"))
+                linkedMapOf("ok" to true)
+            }
+
             // 主动断开当前控制面连接（撤销配对时用；connect() 内部也会先断开）。
             "clientDisconnect" -> ClientControlPlane.get().disconnect()
+
+            // 主控复用系统 Tailscale 时，通知栏不应再提示“加入内置 Tailnet / 浏览器授权”。
+            "setSystemTailnetClientMode" -> {
+                ControllerForegroundService.setSystemTailnetMode(app, Args.bool(args, "enabled"))
+                linkedMapOf("ok" to true)
+            }
 
             // ---------------------------------------------------- 后台存活
             "requestIgnoreBatteryOptimizations" -> linkedMapOf(
@@ -874,7 +894,7 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
             "hostApprovePairing", "hostRejectPairing", "hostPairedClients", "hostRevokeClient",
             "hostSetClientPermissions",
             "hostControlEvents", "clientConnect", "clientSend", "clientControlEvents",
-            "clientDisconnect",
+            "clientPing", "clientDisconnect",
             // su 会弹授权框并可能阻塞，root 探测/激活必须离开主线程。
             "activatePrivileged", "probeRoot",
             // 读取本机订阅要访问 TelephonyManager / SubscriptionManager，不占 UI 线程。

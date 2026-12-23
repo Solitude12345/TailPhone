@@ -77,6 +77,8 @@ class TailbridgeDriver : TailnetDriver {
 
     override var nodeHandle: String? = null
         private set
+    /** 仅持有设备身份的轻量 handle：不启动 tsnet，供局域网 / 系统 Tailscale 握手使用。 */
+    private var identityHandle: String? = null
     private var currentNodeName: String = ""
 
     @Synchronized
@@ -146,12 +148,22 @@ class TailbridgeDriver : TailnetDriver {
 
     @Synchronized
     override fun close() {
-        val handle = nodeHandle ?: return
+        val handle = nodeHandle
         nodeHandle = null
         currentNodeName = ""
-        try {
-            Gomobile.closeNode(handle)
-        } catch (_: Throwable) {
+        if (handle != null) {
+            try {
+                Gomobile.closeNode(handle)
+            } catch (_: Throwable) {
+            }
+        }
+        val identity = identityHandle
+        identityHandle = null
+        if (identity != null && identity != handle) {
+            try {
+                Gomobile.closeNode(identity)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -173,6 +185,33 @@ class TailbridgeDriver : TailnetDriver {
             ensureNode(nodeName.trim())
         } catch (error: Throwable) {
             android.util.Log.w("TailPhoneTsnet", "ensureLocalNode failed: ${error.javaClass.simpleName}: ${error.message}")
+            null
+        }
+    }
+
+    /**
+     * 只创建“身份句柄”，不启动 tsnet。局域网 / 系统 Tailscale 主控只需要
+     * 设备公钥和签名能力；启动未入网的完整 tsnet 节点会持续重试登录，耗电耗流量。
+     */
+    @Synchronized
+    override fun ensureLocalIdentity(nodeName: String): String? {
+        nodeHandle?.let { return it }
+        identityHandle?.let { return it }
+        return try {
+            val context = TailPhoneApplication.appContext()
+                ?: throw IllegalStateException("TailPhoneApplication 尚未初始化，无法读取设备身份")
+            val stateDir = File(context.noBackupFilesDir, "tailnet")
+            if (!stateDir.exists() && !stateDir.mkdirs()) {
+                throw IllegalStateException("无法创建私有 Tailnet 状态目录")
+            }
+            val name = nodeName.trim().ifBlank { "tailphone-node" }
+            val store = identityStore()
+                ?: throw IllegalStateException("TailPhoneApplication 尚未初始化，无法读取设备身份")
+            val handle = Gomobile.createLocalIdentityWithSeed(stateDir.absolutePath, name, store.seedBase64())
+            identityHandle = handle
+            handle
+        } catch (error: Throwable) {
+            android.util.Log.w("TailPhoneTsnet", "ensureLocalIdentity failed: ${error.javaClass.simpleName}: ${error.message}")
             null
         }
     }

@@ -33,7 +33,8 @@ import java.lang.ref.WeakReference
  *    计时/认证状态只在进程内，进程死亡即冷启动强制验证；
  *  - 锁定与「正在接听」期间，不透明 [AppLockOverlay] 盖住整页且 FlutterView 设为 INVISIBLE，
  *    Flutter 首帧、最近任务缩略图与无障碍遍历都不会暴露内容；
- *  - FLAG_SECURE 由 MainActivity 始终设置，作为截图/最近任务快照的第二道保险；
+ *  - 不设置 FLAG_SECURE，也不关闭最近任务截图；截图/录屏/最近任务缩略图可正常显示当前界面，
+ *    锁定期间由不透明 overlay 遮住内容；
  *  - 使用平台 android.hardware.biometrics.BiometricPrompt（无 androidx.biometric 依赖），
  *    canAuthenticate 用 BIOMETRIC_STRONG；认证允许 BIOMETRIC_STRONG|DEVICE_CREDENTIAL 兜底。
  *

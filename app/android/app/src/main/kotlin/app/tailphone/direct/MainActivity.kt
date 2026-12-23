@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
-import android.view.WindowManager
 import app.tailphone.direct.lock.AppLockManager
 import app.tailphone.direct.notify.CallActionReceiver
 import app.tailphone.direct.notify.CallNotificationIdentity
@@ -23,7 +22,7 @@ import io.flutter.embedding.engine.FlutterEngine
  * 唯一 Flutter Activity，显式运行在普通进程 app.tailphone.direct。
  *
  * 除注册 app.tailphone.direct/native 通道外，这里还是应用锁的生命周期宿主：
- *  - onCreate：始终 FLAG_SECURE；安装原生 opaque overlay 并处理冷启动锁；
+ *  - onCreate：安装原生 opaque overlay 并处理冷启动锁；不设置 FLAG_SECURE，允许系统截图与录屏；
  *  - onStart/onStop：60s 后台计时与进入判断；屏幕 OFF 由动态接收器立即锁定；
  *  - 只允许带有 CallNotificationManager 一次性 answer grant 的 ACTION_OPEN_CALL answer 进入免验证接听；
  *  - overlay 与 FlutterView 的可见性完全由 AppLockManager 单点控制。
@@ -42,14 +41,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 应用内始终禁止系统截图/最近任务缩略图展示内容；锁 overlay 之外再兜一层。
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= 33) {
-            try {
-                setRecentsScreenshotEnabled(false)
-            } catch (_: Throwable) {
-            }
-        }
+        // 所有版本都不设置 FLAG_SECURE，也不关闭最近任务截图；锁定期间由不透明 overlay 隐藏内容。
         // 必须在首帧绘制前安装 opaque overlay、隐藏 FlutterView，并判定冷启动锁。
         AppLockManager.onActivityCreated(this)
         registerScreenOffReceiver()

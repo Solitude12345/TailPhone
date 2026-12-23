@@ -56,6 +56,69 @@ class DeviceDetailPage extends ConsumerWidget {
     if (context.mounted) showTpSnack(context, result.message ?? '重连完成。', error: !result.ok);
   }
 
+  /// 路径小提示框：展示传输方式、双方 IP 与实测端到端往返延迟。
+  Future<void> _showPathDetails(BuildContext context, TailPhoneDevice device) async {
+    final online = device.reachable;
+    final transport = device.connectionTransport;
+    final localIp = device.localAddress.trim().isEmpty ? '未知' : device.localAddress.trim();
+    final remoteIp = device.remoteAddress.trim().isNotEmpty
+        ? device.remoteAddress.trim()
+        : (device.tailnetIp.trim().isEmpty ? '未知' : device.tailnetIp.trim());
+    final latencyText = !online
+        ? '—'
+        : (device.latencyMs > 0 ? '${device.latencyMs} ms' : '测量中…');
+    final pathNote = switch (transport) {
+      'system-tailnet' => '系统 Tailscale 负责底层路由，直连或 DERP 中继由系统选择，应用只能测量端到端延迟。',
+      'lan' => '局域网明文 TCP 直连，不经过 Tailnet。',
+      _ => device.quality == ConnectionQuality.relayed
+          ? '流量经 DERP 中继；当前仅显示端到端往返延迟。'
+          : (device.quality == ConnectionQuality.direct
+              ? '直连路径；当前仅显示端到端往返延迟。'
+              : '尚未取得该连接的直连/DERP 类型与分段延迟。'),
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final c = dialogContext.tp;
+        final pathDirect = device.quality == ConnectionQuality.direct || device.isLanDirect;
+        final tone = pathDirect
+            ? TpBadgeTone.success
+            : (device.quality == ConnectionQuality.relayed
+                ? TpBadgeTone.info
+                : (device.usesSystemTailscale ? TpBadgeTone.primary : TpBadgeTone.neutral));
+        return AlertDialog(
+          title: const TpText('连接路径'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TpBadge(device.pathLabel, tone: tone, dense: true),
+                const SizedBox(height: 14),
+                TpInfoRow(label: '本机 IP', value: localIp, mono: true),
+                const Divider(),
+                TpInfoRow(label: '对端 IP', value: remoteIp, mono: true),
+                const Divider(),
+                TpInfoRow(label: '往返延迟', value: latencyText, mono: true),
+                const SizedBox(height: 10),
+                TpText(
+                  pathNote,
+                  style: dialogContext.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.55),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const TpText('关闭'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> _toggleEnabled(BuildContext context, WidgetRef ref, TailPhoneDevice device) async {
     if (!device.enabled) {
       final result = await ref.read(appControllerProvider).setDeviceEnabled(device.hostId, true);
@@ -235,8 +298,10 @@ class DeviceDetailPage extends ConsumerWidget {
                                               dense: true,
                                             ),
                                             TpBadge(
-                                              device.quality.label,
-                                              tone: device.quality == ConnectionQuality.direct
+                                              device.pathLabel,
+                                              tone: device.quality == ConnectionQuality.direct ||
+                                                      device.isLanDirect ||
+                                                      device.usesSystemTailscale
                                                   ? TpBadgeTone.primary
                                                   : TpBadgeTone.info,
                                               dense: true,
@@ -320,10 +385,24 @@ class DeviceDetailPage extends ConsumerWidget {
                                 label: '外层连接',
                                 value: online
                                     ? (device.networkLabel.trim().isEmpty
-                                        ? device.quality.label
-                                        : '${device.quality.label} · ${device.networkLabel}')
+                                        ? device.pathLabel
+                                        : '${device.pathLabel} · ${device.networkLabel}')
                                     : '未知 · 设备离线',
-                                valueColor: online && device.quality == ConnectionQuality.direct ? c.success : c.ink,
+                                valueColor: online &&
+                                        (device.quality == ConnectionQuality.direct || device.isLanDirect)
+                                    ? c.success
+                                    : c.ink,
+                              ),
+                              const Divider(),
+                              TpInfoRow(
+                                label: '连接路径',
+                                value: online ? device.pathLabel : '未知 · 设备离线',
+                                icon: Icons.alt_route_rounded,
+                                valueColor: online && (device.quality == ConnectionQuality.direct || device.isLanDirect)
+                                    ? c.success
+                                    : c.ink,
+                                onTap: online ? () => _showPathDetails(context, device) : null,
+                                trailing: Icon(Icons.info_outline_rounded, size: 17, color: c.inkMuted),
                               ),
                               const Divider(),
                               // 存储是可选信息：总量未知时明确显示「— · 未知」，

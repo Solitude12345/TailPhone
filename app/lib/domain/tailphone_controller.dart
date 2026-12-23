@@ -93,6 +93,12 @@ class TailPhoneController extends ChangeNotifier {
   Timer? _hostEventTimer;
   Timer? _clientEventTimer;
   Timer? _clientRefreshTimer;
+  Timer? _latencyTimer;
+  bool _latencyMeasureInFlight = false;
+  /// App 是否在前台。后台只保留事件轮询（短信/来电推送与断线重连），
+  /// 停止状态/短信历史刷新与延迟测量，回到前台再立即补齐。
+  bool _appInForeground = true;
+  bool _nativeBackgroundPumpActive = false;
   Timer? _reconnectTimer;
   bool _reconnecting = false;
   String? _clientConnectionHandle;
@@ -205,9 +211,13 @@ class TailPhoneController extends ChangeNotifier {
   /// 主控端是否具备联网前提：App 自己的 tsnet 在线，或声明复用系统 tailnet。
   bool get tailnetReady => tailnetOnline || (_role == DeviceRole.client && _systemTailnetClient);
 
+  /// 主控是否正在复用系统 Tailscale（不加入内置 tsnet 节点）。
+  bool get usesSystemTailnetClient => _role == DeviceRole.client && _systemTailnetClient;
+
   Future<void> setSystemTailnetClient(bool value) async {
     _systemTailnetClient = value;
     await store.setString('tp.systemTailnetClient', value ? '1' : '0');
+    await _native.invoke('setSystemTailnetClientMode', {'enabled': value});
     _audit(value ? '已启用系统 Tailnet 直连（主控不自行入网）。' : '已关闭系统 Tailnet 直连，恢复为 App 自行加入 Tailnet。');
     _safeNotify();
   }
@@ -223,10 +233,24 @@ class TailPhoneController extends ChangeNotifier {
 
   /// 连接建立后开始拉取 Host 事件（呼叫状态、新短信、回执、媒体信令）。
   void _startClientEvents() {
+    if (isDemo) return;
+    _ensureClientEventTimer();
+    _ensureClientRefreshTimers();
+  }
+
+  void _ensureClientEventTimer() {
     if (isDemo || _clientEventTimer != null) return;
-    _clientEventTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+    // 后台放慢本地事件轮询，降低 Flutter 唤醒频率；仍能及时处理短信/来电和断线重连。
+    final interval = _appInForeground
+        ? const Duration(milliseconds: 700)
+        : const Duration(milliseconds: 1500);
+    _clientEventTimer = Timer.periodic(interval, (_) {
       unawaited(_drainClientEvents());
     });
+  }
+
+  void _ensureClientRefreshTimers() {
+    if (isDemo || !_appInForeground) return;
     // 定时刷新是实时事件的兜底：即使某条事件丢失，设备状态与短信也能在 15 秒内自愈。
     _clientRefreshTimer?.cancel();
     _clientRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -242,6 +266,41 @@ class TailPhoneController extends ChangeNotifier {
         unawaited(requestSmsHistory());
       }
     });
+    _latencyTimer?.cancel();
+    // 与 15 秒状态刷新同频即可；高频 ping 会让移动网络基带反复进入高功耗态。
+    _latencyTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      unawaited(_measureClientLatency());
+    });
+    unawaited(_measureClientLatency());
+  }
+
+  /// 进入后台：停止状态/SIM/短信历史刷新和延迟 ping，只保留事件轮询维持连接与通知。
+  void onAppPaused() {
+    if (isDemo || _role != DeviceRole.client || !_appInForeground) return;
+    _appInForeground = false;
+    _clientRefreshTimer?.cancel();
+    _clientRefreshTimer = null;
+    _latencyTimer?.cancel();
+    _latencyTimer = null;
+    _clientEventTimer?.cancel();
+    _clientEventTimer = null;
+    if (_clientConnectionHandle != null) unawaited(_enterNativeBackground());
+  }
+
+  Future<void> _enterNativeBackground() async {
+    final result = await _nativeCall('setControllerBackgroundMode', {'background': true});
+    if (_appInForeground || _role != DeviceRole.client) {
+      // 原生调用返回前已经回到前台：撤销后台泵，避免继续在后台消费事件。
+      await _nativeCall('setControllerBackgroundMode', {'background': false});
+      return;
+    }
+    if (result?['ok'] == true) {
+      _nativeBackgroundPumpActive = true;
+    } else {
+      // 旧原生桥不支持后台泵：退回低频 Dart 事件轮询，保证通知不丢。
+      _nativeBackgroundPumpActive = false;
+      _ensureClientEventTimer();
+    }
   }
 
   void _stopClientEvents() {
@@ -249,6 +308,33 @@ class TailPhoneController extends ChangeNotifier {
     _clientEventTimer = null;
     _clientRefreshTimer?.cancel();
     _clientRefreshTimer = null;
+    _latencyTimer?.cancel();
+    _latencyTimer = null;
+    _latencyMeasureInFlight = false;
+  }
+
+  /// 应用层 RTT：原生通过 Direct v3 ping/pong 测量，适配内置 tsnet、系统 Tailscale 与局域网直连。
+  Future<void> _measureClientLatency() async {
+    if (isDemo || _role != DeviceRole.client || _latencyMeasureInFlight) return;
+    final hostId = _clientConnectionHostId;
+    if (hostId == null || hostId.isEmpty) return;
+    final device = deviceById(hostId);
+    if (device == null || !device.online) return;
+    _latencyMeasureInFlight = true;
+    try {
+      final result = await _nativeCall('clientPing', {'timeoutMs': 1500});
+      final rtt = (result?['rttMs'] as num?)?.toInt();
+      if (rtt == null || rtt <= 0) return;
+      final current = deviceById(hostId);
+      if (current == null || !current.online) return;
+      final index = _devices.indexWhere((d) => d.hostId == hostId);
+      if (index < 0) return;
+      // 延迟是高频遥测，不在这里落盘；下一次正常持久化会带上最新值。
+      _devices[index] = current.copyWith(latencyMs: rtt > 60000 ? 60000 : rtt);
+      _safeNotify();
+    } finally {
+      _latencyMeasureInFlight = false;
+    }
   }
 
   Future<void> _drainClientEvents() async {
@@ -1782,6 +1868,49 @@ class TailPhoneController extends ChangeNotifier {
       await confirmCallUiShownForActiveCall();
     }
     await consumePendingCallAction();
+    if (!_disposed && !isDemo && _role == DeviceRole.client && !_appInForeground) {
+      _appInForeground = true;
+      final usedNativePump = _nativeBackgroundPumpActive;
+      _nativeBackgroundPumpActive = false;
+      if (usedNativePump) {
+        await _nativeCall('setControllerBackgroundMode', {'background': false});
+        final status = await _nativeCall('clientStatus');
+        if (status?['connected'] == true) {
+          _clientConnectionHandle = (status?['connection'] as String?) ?? _clientConnectionHandle;
+          final hostId = (status?['hostId'] as String?)?.trim() ?? '';
+          if (hostId.isNotEmpty) _clientConnectionHostId = hostId;
+          _clientEventTimer?.cancel();
+          _clientEventTimer = null;
+          _ensureClientEventTimer();
+          _ensureClientRefreshTimers();
+          // 先补放后台期间原生暂存的事件（短信/来电/状态），再立即全量补齐。
+          await _drainClientEvents();
+          unawaited(requestHostState());
+          unawaited(requestSmsHistory(restart: true));
+        } else {
+          _clientConnectionHandle = null;
+          _clientConnectionHostId = null;
+          _stopClientEvents();
+          for (var i = 0; i < _devices.length; i++) {
+            _devices[i] = _devices[i].copyWith(
+              online: false,
+              quality: ConnectionQuality.unknown,
+              latencyMs: 0,
+            );
+          }
+          _safeNotify();
+          _scheduleReconnect();
+        }
+      } else if (_clientConnectionHandle != null) {
+        _clientEventTimer?.cancel();
+        _clientEventTimer = null;
+        _ensureClientEventTimer();
+        _ensureClientRefreshTimers();
+        // 回前台立即补齐后台期间可能错过的状态、短信历史与延迟。
+        unawaited(requestHostState());
+        unawaited(requestSmsHistory(restart: true));
+      }
+    }
   }
 
   /// 主控端首次进入前台时请求一次通知权限（只请求一次，之后交给设置页按钮）。
@@ -1832,6 +1961,10 @@ class TailPhoneController extends ChangeNotifier {
     _systemTailnet = store.getString('tp.systemTailnet') == '1';
     _systemTailnetClient = store.getString('tp.systemTailnetClient') == '1';
     AppL10n.setPreference(_languagePreference);
+    if (!isDemo) {
+      // 让原生主控通知与服务知道当前使用系统 Tailscale，而不是等待内置 tsnet 登录。
+      await _native.invoke('setSystemTailnetClientMode', {'enabled': _systemTailnetClient});
+    }
 
     _seedClientState(now);
     _seedHostState(now);
@@ -2652,7 +2785,8 @@ class TailPhoneController extends ChangeNotifier {
       if (link == null) {
         return const CommandResult.blocked('not_found', '这台设备缺少连接信息，请重新扫码配对。');
       }
-      final lanOnly = link['lanOnly'] == true;
+      final transport = _clientTransport(link);
+      final lanOnly = transport == 'lan' || transport == 'system-tailnet';
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
         final localName = _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : _defaultNodeName;
         final ensured = await _native.invoke('ensureLocalNode', {'nodeName': localName});
@@ -2681,11 +2815,18 @@ class TailPhoneController extends ChangeNotifier {
       }
       _clientConnectionHandle = native['connection'] as String?;
       _clientConnectionHostId = hostId;
+      if (link['transport'] != transport) {
+        _clientLinks[hostId] = {...link, 'transport': transport};
+        unawaited(store.setString('tp.clientLinks', jsonEncode(_clientLinks)));
+      }
       _replaceDevice(current.copyWith(
         online: true,
-        quality: ConnectionQuality.unknown,
+        quality: _qualityForTransport(transport),
         latencyMs: 0,
         lastSeen: _clock(),
+        connectionTransport: transport,
+        localAddress: (native['localAddress'] as String?) ?? '',
+        remoteAddress: _hostPart((link['address'] as String?) ?? ''),
       ));
       _startClientEvents();
       unawaited(requestHostState());
@@ -2802,6 +2943,8 @@ class TailPhoneController extends ChangeNotifier {
     if (_devices.any((d) => d.nodeId == nodeId)) {
       return const CommandResult.blocked('duplicate_node', '这个节点身份已绑定到另一条线路，请先核对设备列表。');
     }
+    var resolvedTransport = 'tailnet';
+    var localAddress = '';
     if (!isDemo) {
       // 真实链路：经 tsnet 或局域网 TCP 连到 Host，完成 Ed25519 挑战/配对认证。
       // Dart 只传公开信息；hostPublicKey 用于 LAN 模式固定主机身份（没有 WhoIs）。
@@ -2809,6 +2952,9 @@ class TailPhoneController extends ChangeNotifier {
       // 「lan」= 局域网直连；「system-tailnet」= 主控经系统级 tailnet 直连被控端。
       // 两者都不要求主控 App 自己入网，握手用 LAN 式（配对码 + 设备公钥）。
       final lanOnly = transport == 'lan' || transport == 'system-tailnet';
+      resolvedTransport = (transport == 'lan' || transport == 'system-tailnet' || transport == 'tailnet')
+          ? transport!
+          : 'tailnet';
       final hostPublicKey = payload['pub'] as String?;
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
         // 直连不需要 tsnet 上线，但仍需要本地设备身份来派生 LANNodeID 并签名。
@@ -2845,11 +2991,13 @@ class TailPhoneController extends ChangeNotifier {
       }
       _clientConnectionHandle = native['connection'] as String?;
       _clientConnectionHostId = hostId;
+      localAddress = (native['localAddress'] as String?) ?? '';
       // 记住直连信息，重启 / 重装后据此自动重连，无需重新扫码。
       _clientLinks[hostId] = {
         'pub': hostPublicKey ?? '',
         'lanOnly': lanOnly,
         'address': addr,
+        'transport': resolvedTransport,
       };
       unawaited(store.setString('tp.clientLinks', jsonEncode(_clientLinks)));
     }
@@ -2867,7 +3015,7 @@ class TailPhoneController extends ChangeNotifier {
       batteryLevel: -1,
       charging: false,
       networkLabel: '',
-      quality: ConnectionQuality.unknown,
+      quality: _qualityForTransport(resolvedTransport),
       tailnetIp: ip,
       latencyMs: 0,
       lastSeen: now,
@@ -2876,6 +3024,9 @@ class TailPhoneController extends ChangeNotifier {
       permissions: allPermissions,
       authorized: true,
       eventSeq: 0,
+      connectionTransport: resolvedTransport,
+      localAddress: localAddress,
+      remoteAddress: ip,
     );
     _devices.add(device);
     _persistDevices();
@@ -3015,7 +3166,8 @@ class TailPhoneController extends ChangeNotifier {
       if (!device.authorized || !device.enabled) continue;
       final link = _clientLinks[device.hostId];
       if (link == null) continue;
-      final lanOnly = link['lanOnly'] == true;
+      final transport = _clientTransport(link);
+      final lanOnly = transport == 'lan' || transport == 'system-tailnet';
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
         final localName = _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : _defaultNodeName;
         final ensured = await _native.invoke('ensureLocalNode', {'nodeName': localName});
@@ -3032,12 +3184,20 @@ class TailPhoneController extends ChangeNotifier {
       if (native == null || native['ok'] == false) continue;
       _clientConnectionHandle = native['connection'] as String?;
       _clientConnectionHostId = device.hostId;
+      if (link['transport'] != transport) {
+        _clientLinks[device.hostId] = {...link, 'transport': transport};
+        unawaited(store.setString('tp.clientLinks', jsonEncode(_clientLinks)));
+      }
       _replaceDevice(device.copyWith(
         online: true,
-        // 协议没有提供路径/RTT；连接成功只证明会话在线，不伪造「直连 20ms」。
-        quality: ConnectionQuality.unknown,
+        // 系统 Tailscale / 内置 tsnet 的底层直连或 DERP 选择不在应用层可见；
+        // 这里只如实标注传输方式，RTT 由 ping/pong 实测。
+        quality: _qualityForTransport(transport),
         latencyMs: 0,
         lastSeen: _clock(),
+        connectionTransport: transport,
+        localAddress: (native['localAddress'] as String?) ?? '',
+        remoteAddress: _hostPart((link['address'] as String?) ?? ''),
       ));
       _startClientEvents();
       unawaited(requestSmsHistory(restart: true));
@@ -3046,6 +3206,30 @@ class TailPhoneController extends ChangeNotifier {
     }
     _safeNotify();
   }
+
+  /// 兼容旧版只保存 `lanOnly` 的直连记录：Tailnet IPv4 视为系统 Tailscale，其余视为局域网。
+  static String _clientTransport(Map<String, Object?> link) {
+    final stored = (link['transport'] as String?)?.trim() ?? '';
+    if (stored == 'lan' || stored == 'system-tailnet' || stored == 'tailnet') return stored;
+    if (link['lanOnly'] == true) {
+      final host = _hostPart((link['address'] as String?) ?? '');
+      return _isTailnetIpv4(host) ? 'system-tailnet' : 'lan';
+    }
+    return 'tailnet';
+  }
+
+  static String _hostPart(String address) => address.trim().split(':').first;
+
+  static bool _isTailnetIpv4(String ip) {
+    final parts = ip.split('.');
+    if (parts.length != 4) return false;
+    final first = int.tryParse(parts[0]);
+    final second = int.tryParse(parts[1]);
+    return first == 100 && second != null && second >= 64 && second <= 127;
+  }
+
+  static ConnectionQuality _qualityForTransport(String transport) =>
+      transport == 'lan' ? ConnectionQuality.direct : ConnectionQuality.unknown;
 
   // --------------------------------------------------------------------- calls
 

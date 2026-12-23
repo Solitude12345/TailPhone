@@ -658,7 +658,9 @@ func (h *ControlHost) serveRawConn(raw net.Conn) {
 				// cookies or browser origins. Non-browser clients do not send
 				// an Origin header, so browser origin checks do not apply.
 				InsecureSkipVerify: true,
-				CompressionMode:    websocket.CompressionDisabled,
+				// 只压缩大消息（短信历史、长正文等）；小包/心跳不压缩，避免 CPU 与膨胀开销。
+				CompressionMode:      websocket.CompressionNoContextTakeover,
+				CompressionThreshold: 1024,
 			})
 			if err != nil {
 				return
@@ -2112,9 +2114,10 @@ func ConnectControlClient(ctx context.Context, cfg ControlClientConfig) (*Contro
 	hsCtx, hsCancel := context.WithTimeout(ctx, cfg.HandshakeTimeout)
 	defer hsCancel()
 	ws, _, err := websocket.Dial(hsCtx, wsURL, &websocket.DialOptions{
-		HTTPClient:      httpClient,
-		Subprotocols:    []string{ControlSubprotocol},
-		CompressionMode: websocket.CompressionDisabled,
+		HTTPClient:           httpClient,
+		Subprotocols:         []string{ControlSubprotocol},
+		CompressionMode:      websocket.CompressionNoContextTakeover,
+		CompressionThreshold: 1024,
 	})
 	if err != nil {
 		return nil, protoErr(ErrCodePeerUnverified, "control dial failed: %v", redactURLs(err.Error()))

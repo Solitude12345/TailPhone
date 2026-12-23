@@ -46,15 +46,10 @@ class _InboxPageState extends ConsumerState<InboxPage> {
       return haystack.contains(query);
     }).toList(growable: false);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 120),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(
@@ -102,7 +97,7 @@ class _InboxPageState extends ConsumerState<InboxPage> {
                   ),
                 ],
               ),
-              AnimatedSize(
+        AnimatedSize(
                 duration: context.reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
                 curve: Curves.easeOutCubic,
                 child: _searchOpen
@@ -128,8 +123,8 @@ class _InboxPageState extends ConsumerState<InboxPage> {
                       )
                     : const SizedBox.shrink(),
               ),
-              const SizedBox(height: 16),
-              SizedBox(
+        const SizedBox(height: 16),
+        SizedBox(
                 height: 44,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
@@ -151,11 +146,47 @@ class _InboxPageState extends ConsumerState<InboxPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
-              if (visible.isEmpty)
-                TpCard(
-                  padding: const EdgeInsets.all(6),
-                  child: TpEmptyState(
+        const SizedBox(height: 16),
+      ],
+    );
+    final footer = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline_rounded, size: 15, color: c.inkFaint),
+              const SizedBox(width: 7),
+              Expanded(
+                child: TpText(
+                  '同一联系人的短信发给多台备用机时会分别显示。点击会话后，回复默认沿用原设备与原 SIM。',
+                  style: context.texts.bodySmall?.copyWith(color: c.inkFaint, height: 1.55),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final horizontal = constraints.maxWidth > 760 ? (constraints.maxWidth - 760) / 2 : 18.0;
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 0),
+              sliver: SliverToBoxAdapter(child: header),
+            ),
+            if (visible.isEmpty)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 0),
+                sliver: SliverToBoxAdapter(
+                  child: TpCard(
+                    padding: const EdgeInsets.all(6),
+                    child: TpEmptyState(
                     icon: query.isNotEmpty ? Icons.search_off_rounded : Icons.mark_email_read_outlined,
                     title: query.isNotEmpty ? '没有匹配的短信' : '这里还没有会话',
                     message: query.isNotEmpty
@@ -172,51 +203,48 @@ class _InboxPageState extends ConsumerState<InboxPage> {
                         context.push('/client/inbox/new');
                       }
                     },
-                    compact: true,
-                  ),
-                )
-              else
-                for (final view in visible)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _ConversationTile(
-                      key: ValueKey('conversation-${view.key.value}'),
-                      view: view,
-                      controller: controller,
-                      onTap: () {
-                        final uri = Uri(
-                          path: '/client/inbox/thread',
-                          queryParameters: {
-                            'host': view.key.hostId,
-                            'profile': view.key.profileId,
-                            'address': view.key.address,
-                          },
-                        );
-                        context.push(uri.toString());
-                      },
+                      compact: true,
                     ),
                   ),
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline_rounded, size: 15, color: c.inkFaint),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: TpText(
-                        '同一联系人的短信发给多台备用机时会分别显示。点击会话后，回复默认沿用原设备与原 SIM。',
-                        style: context.texts.bodySmall?.copyWith(color: c.inkFaint, height: 1.55),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: horizontal),
+                sliver: SliverList.builder(
+                  itemCount: visible.length,
+                  addAutomaticKeepAlives: false,
+                  itemBuilder: (context, index) {
+                    final view = visible[index];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _ConversationTile(
+                        key: ValueKey('conversation-${view.key.value}'),
+                        view: view,
+                        controller: controller,
+                        onTap: () {
+                          final uri = Uri(
+                            path: '/client/inbox/thread',
+                            queryParameters: {
+                              'host': view.key.hostId,
+                              'profile': view.key.profileId,
+                              'address': view.key.address,
+                            },
+                          );
+                          context.push(uri.toString());
+                        },
                       ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 120),
+              sliver: SliverToBoxAdapter(child: footer),
+            ),
+          ],
+        );
+      },
     );
   }
 }

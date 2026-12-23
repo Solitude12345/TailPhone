@@ -2,9 +2,14 @@ package app.tailphone.direct.tailnet
 
 import android.util.Log
 import app.tailphone.direct.core.TailPhoneException
+import app.tailphone.direct.service.ControllerForegroundService
 import app.tailphone.gomobile.Gomobile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.ArrayDeque
+import kotlin.math.roundToInt
 
 /**
  * Client 控制面：经 tsnet 连接已配对的 Host，并把命令/事件以 JSON 交给 Flutter。
@@ -15,6 +20,15 @@ import org.json.JSONObject
  */
 class ClientControlPlane private constructor() {
 
+    private data class SavedConnectConfig(
+        val nodeHandle: String,
+        val hostId: String,
+        val hostNodeId: String,
+        val hostPublicKey: String?,
+        val address: String,
+        val lanOnly: Boolean,
+    )
+
     private var connectionHandle: String? = null
     private var hostId: String = ""
     private var hostNodeId: String = ""
@@ -22,6 +36,14 @@ class ClientControlPlane private constructor() {
     @Volatile
     private var connected = false
     private var lastError: String? = null
+    private var localAddress: String = ""
+    private var remoteAddress: String = ""
+    private var pingSequence: Long = 0L
+    /** ping 等待 pong 时从 Go 事件队列里顺带取出的其他事件，交给下一次 drainEvents。 */
+    private val bufferedEvents = ArrayDeque<String>()
+    /** 后台原生泵已经消费、待主控回前台后补交给 Dart 的事件（不含 closed）。 */
+    private val backgroundReplay = ArrayDeque<String>()
+    private var savedConnectConfig: SavedConnectConfig? = null
 
     @Synchronized
     fun connect(
@@ -34,7 +56,7 @@ class ClientControlPlane private constructor() {
         permissions: List<String>?,
         lanOnly: Boolean,
     ): Map<String, Any?> {
-        disconnect()
+        disconnectInternal(clearSaved = false, clearReplay = false)
         // 字段名必须与 Go 侧 connectConfig 完全一致：decodeBridgeConfig 用
         // unmarshalStrict，多一个或少一个字段都会直接失败。
         val config = JSONObject().apply {
@@ -56,6 +78,18 @@ class ClientControlPlane private constructor() {
             this.hostNodeId = hostNodeId
             connected = true
             lastError = null
+            remoteAddress = address.substringBeforeLast(':')
+            localAddress = localIpv4For(remoteAddress)
+            bufferedEvents.clear()
+            savedConnectConfig = SavedConnectConfig(
+                nodeHandle = nodeHandle.orEmpty(),
+                hostId = hostId,
+                hostNodeId = hostNodeId,
+                hostPublicKey = hostPublicKey,
+                address = address,
+                lanOnly = lanOnly,
+            )
+            ControllerForegroundService.refreshNotification()
             status()
         } catch (error: Throwable) {
             connected = false
@@ -67,9 +101,19 @@ class ClientControlPlane private constructor() {
 
     @Synchronized
     fun disconnect(): Map<String, Any?> {
+        savedConnectConfig = null
+        return disconnectInternal(clearSaved = true, clearReplay = true)
+    }
+
+    private fun disconnectInternal(clearSaved: Boolean, clearReplay: Boolean): Map<String, Any?> {
         val handle = connectionHandle
         connectionHandle = null
         connected = false
+        localAddress = ""
+        remoteAddress = ""
+        bufferedEvents.clear()
+        if (clearSaved) savedConnectConfig = null
+        if (clearReplay) backgroundReplay.clear()
         if (handle != null) {
             try {
                 Gomobile.closeControl(handle)
@@ -77,7 +121,37 @@ class ClientControlPlane private constructor() {
                 Log.w(TAG, "closeControl failed", error)
             }
         }
+        ControllerForegroundService.refreshNotification()
         return status()
+    }
+
+    @Synchronized
+    fun isConnected(): Boolean = connected && connectionHandle != null
+
+    /** 后台断线时用最近一次连接参数重连；不涉及配对令牌，主控仍会重新认证。 */
+    @Synchronized
+    fun reconnectSaved(): Map<String, Any?> {
+        if (isConnected()) return status()
+        val cfg = savedConnectConfig
+            ?: return linkedMapOf("ok" to false, "code" to "no_saved_connection")
+        return try {
+            connect(
+                nodeHandle = cfg.nodeHandle,
+                hostId = cfg.hostId,
+                hostNodeId = cfg.hostNodeId,
+                hostPublicKey = cfg.hostPublicKey,
+                address = cfg.address,
+                pairingToken = null,
+                permissions = null,
+                lanOnly = cfg.lanOnly,
+            )
+        } catch (error: Throwable) {
+            linkedMapOf(
+                "ok" to false,
+                "code" to "reconnect_failed",
+                "message" to (error.message ?: error.javaClass.simpleName),
+            )
+        }
     }
 
     @Synchronized
@@ -88,7 +162,61 @@ class ClientControlPlane private constructor() {
         "hostId" to hostId,
         "hostNodeId" to hostNodeId,
         "lastError" to lastError,
+        "localAddress" to localAddress,
+        "remoteAddress" to remoteAddress,
     )
+
+    /**
+     * 通过 Direct v3 的 ping/pong 测量应用层往返延迟（毫秒）。
+     *
+     * Go 会把 pong 当作普通控制事件放进队列；这里同步轮询并消费匹配的 pong，
+     * 其他事件暂存后仍按顺序交给 drainEvents，不丢事件。这样不必等 Dart 的
+     * 700ms 轮询周期，测得的是控制面实际往返时间。
+     */
+    @Synchronized
+    fun ping(timeoutMs: Long = 1500L): Map<String, Any?> {
+        val handle = connectionHandle
+            ?: return linkedMapOf("ok" to false, "code" to "control_offline", "message" to "尚未连接到被控手机")
+        if (!connected) {
+            return linkedMapOf("ok" to false, "code" to "control_offline", "message" to "尚未连接到被控手机")
+        }
+        val nonce = "rtt-${++pingSequence}-${System.nanoTime()}"
+        val envelope = JSONObject().apply {
+            put("v", 3)
+            put("hostId", hostId)
+            put("op", "ping")
+            put("args", JSONObject().put("nonce", nonce))
+        }
+        val started = System.nanoTime()
+        return try {
+            Gomobile.sendControlAndWait(handle, envelope.toString())
+            val deadline = started + timeoutMs.coerceAtLeast(1L) * 1_000_000L
+            while (System.nanoTime() < deadline) {
+                val raw = Gomobile.pollEvents(handle, 64L)
+                val array = if (raw.isBlank()) JSONArray() else JSONArray(raw)
+                var gotEvents = false
+                for (index in 0 until array.length()) {
+                    val event = array.optJSONObject(index) ?: continue
+                    gotEvents = true
+                    val data = event.optJSONObject("data")
+                        ?: event.optString("data").takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    if (data != null && data.optString("op") == "pong") {
+                        val replyNonce = data.optJSONObject("args")?.optString("nonce").orEmpty()
+                        if (replyNonce == nonce) {
+                            val rttMs = ((System.nanoTime() - started) / 1_000_000.0).roundToInt().coerceAtLeast(1)
+                            return linkedMapOf("ok" to true, "rttMs" to rttMs)
+                        }
+                    }
+                    bufferedEvents.addLast(event.toString())
+                }
+                if (!gotEvents) Thread.sleep(4)
+            }
+            linkedMapOf("ok" to false, "code" to "ping_timeout", "message" to "被控端未在 ${timeoutMs}ms 内回应 ping")
+        } catch (error: Throwable) {
+            lastError = error.message ?: error.javaClass.simpleName
+            linkedMapOf("ok" to false, "code" to "ping_failed", "message" to lastError)
+        }
+    }
 
     /**
      * 发送一条业务命令。读命令（status/profiles/sms_history）入队后立即返回
@@ -147,13 +275,90 @@ class ClientControlPlane private constructor() {
     @Synchronized
     fun drainEvents(limit: Int = 32): Map<String, Any?> {
         val handle = connectionHandle ?: return linkedMapOf("ok" to true, "events" to emptyList<Any?>())
-        val raw = Gomobile.pollEvents(handle, limit.toLong())
-        val array = if (raw.isBlank()) JSONArray() else JSONArray(raw)
-        val events = ArrayList<String>(array.length())
-        for (index in 0 until array.length()) {
-            array.optJSONObject(index)?.let { events.add(it.toString()) }
+        val events = ArrayList<String>(limit)
+        while (events.size < limit && backgroundReplay.isNotEmpty()) {
+            events.add(backgroundReplay.removeFirst())
+        }
+        while (events.size < limit && bufferedEvents.isNotEmpty()) {
+            events.add(bufferedEvents.removeFirst())
+        }
+        if (events.size < limit) {
+            val raw = Gomobile.pollEvents(handle, (limit - events.size).toLong())
+            val array = if (raw.isBlank()) JSONArray() else JSONArray(raw)
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { events.add(it.toString()) }
+            }
         }
         return linkedMapOf("ok" to true, "events" to events)
+    }
+
+    /** 后台原生事件泵使用：消费事件、保留一份给 Dart 回前台补放；closed 由原生重连处理。 */
+    @Synchronized
+    fun drainEventsForBackground(limit: Int = 64): Map<String, Any?> {
+        val handle = connectionHandle
+            ?: return linkedMapOf("ok" to true, "events" to emptyList<Any?>())
+        val events = ArrayList<String>(limit)
+        while (events.size < limit && bufferedEvents.isNotEmpty()) {
+            val raw = bufferedEvents.removeFirst()
+            events.add(raw)
+            rememberBackgroundEvent(raw)
+        }
+        if (events.size < limit) {
+            val raw = Gomobile.pollEvents(handle, (limit - events.size).toLong())
+            val array = if (raw.isBlank()) JSONArray() else JSONArray(raw)
+            for (index in 0 until array.length()) {
+                val event = array.optJSONObject(index) ?: continue
+                val text = event.toString()
+                events.add(text)
+                rememberBackgroundEvent(text)
+            }
+        }
+        return linkedMapOf("ok" to true, "events" to events)
+    }
+
+    private fun rememberBackgroundEvent(raw: String) {
+        val type = runCatching { JSONObject(raw).optString("type") }.getOrDefault("")
+        if (type == "closed") return
+        backgroundReplay.addLast(raw)
+        while (backgroundReplay.size > 512) backgroundReplay.removeFirst()
+    }
+
+    private fun localIpv4For(remoteHost: String): String {
+        val candidates = ArrayList<Inet4Address>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    if (address is Inet4Address && !address.isLoopbackAddress && !address.isLinkLocalAddress) {
+                        candidates.add(address)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val remote = remoteHost.trim()
+        if (isTailnetIpv4(remote)) {
+            candidates.firstOrNull { isTailnetIpv4(it.hostAddress.orEmpty()) }?.let { return it.hostAddress.orEmpty() }
+        }
+        val remotePrefix = remote.substringBeforeLast('.', "")
+        if (remotePrefix.isNotEmpty()) {
+            candidates.firstOrNull { it.hostAddress.orEmpty().substringBeforeLast('.', "") == remotePrefix }
+                ?.let { return it.hostAddress.orEmpty() }
+        }
+        return candidates.firstOrNull { it.isSiteLocalAddress }?.hostAddress
+            ?: candidates.firstOrNull()?.hostAddress.orEmpty()
+    }
+
+    private fun isTailnetIpv4(ip: String): Boolean {
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val first = parts[0].toIntOrNull() ?: return false
+        val second = parts[1].toIntOrNull() ?: return false
+        return first == 100 && second in 64..127
     }
 
     companion object {

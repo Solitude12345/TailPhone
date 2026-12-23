@@ -836,6 +836,8 @@ class TpInfoRow extends StatelessWidget {
     this.icon,
     this.valueColor,
     this.mono = false,
+    this.onTap,
+    this.trailing,
   });
 
   final String label;
@@ -843,11 +845,13 @@ class TpInfoRow extends StatelessWidget {
   final IconData? icon;
   final Color? valueColor;
   final bool mono;
+  final VoidCallback? onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final c = context.tp;
-    return Padding(
+    final row = Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -878,11 +882,21 @@ class TpInfoRow extends StatelessWidget {
                       color: valueColor ?? c.ink,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
-                    ),
+              ),
             ),
           ),
+          if (trailing != null) ...[
+            const SizedBox(width: 6),
+            trailing!,
+          ],
         ],
       ),
+    );
+    if (onTap == null) return row;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: row,
     );
   }
 }
@@ -1381,18 +1395,24 @@ class TailnetStatusBar extends StatelessWidget {
     super.key,
     required this.tailnet,
     this.onTap,
+    this.label,
+    this.onlineOverride,
   });
 
   final TailnetStatus tailnet;
   final VoidCallback? onTap;
+  /// 主控复用系统 Tailscale 时覆盖“尚未加入/等待授权”的内置节点文案。
+  final String? label;
+  final bool? onlineOverride;
 
   @override
   Widget build(BuildContext context) {
     final c = context.tp;
-    final online = tailnet.phase.isOnline;
+    final online = onlineOverride ?? tailnet.phase.isOnline;
+    final displayLabel = label ?? (online ? 'Tailnet 在线' : tailnet.phase.label);
     return Semantics(
       button: onTap != null,
-      label: tr('Tailnet ${tailnet.phase.label}'),
+      label: tr(displayLabel),
       child: Material(
         color: online ? c.primarySoft : c.warningSoft,
         shape: StadiumBorder(
@@ -1410,7 +1430,7 @@ class TailnetStatusBar extends StatelessWidget {
                 OnlineDot(online: online, size: 6),
                 const SizedBox(width: 4),
                 TpText(
-                  online ? 'Tailnet 在线' : tailnet.phase.label,
+                  displayLabel,
                   style: context.texts.labelMedium?.copyWith(
                     color: online ? c.primary : c.warning,
                     fontSize: 12,

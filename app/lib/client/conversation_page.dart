@@ -233,19 +233,44 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
                       title: '还没有消息',
                       message: '发送第一条短信开始这个会话。',
                     )
-                  : ListView(
+                  : ListView.builder(
                       controller: _scroll,
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                      children: [
-                        _ThreadNotice(
-                          deviceAlias: device.alias,
-                          simLabel: sim.label,
-                          tailLabel: sim.tailLabel,
-                          address: _key.address,
-                        ),
-                        const SizedBox(height: 14),
-                        ..._buildMessageItems(context, controller, messages),
-                      ],
+                      itemCount: messages.length + 2,
+                      addAutomaticKeepAlives: false,
+                      itemBuilder: (context, index) {
+                        if (index == 0) {
+                          return _ThreadNotice(
+                            deviceAlias: device.alias,
+                            simLabel: sim.label,
+                            tailLabel: sim.tailLabel,
+                            address: _key.address,
+                          );
+                        }
+                        if (index == 1) return const SizedBox(height: 14);
+                        final messageIndex = index - 2;
+                        final message = messages[messageIndex];
+                        final day = '${message.timestamp.year}-${message.timestamp.month}-${message.timestamp.day}';
+                        final previousDay = messageIndex > 0
+                            ? '${messages[messageIndex - 1].timestamp.year}-${messages[messageIndex - 1].timestamp.month}-${messages[messageIndex - 1].timestamp.day}'
+                            : null;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (day != previousDay)
+                              _DayDivider(label: formatDayLabel(message.timestamp)),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _MessageBubble(
+                                key: ValueKey('sms-${message.key}'),
+                                message: message,
+                                controller: controller,
+                                onRetry: message.incoming ? null : () => _retry(controller, message),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
             ),
             _Composer(
@@ -266,33 +291,6 @@ class _ConversationPageState extends ConsumerState<ConversationPage> {
     );
   }
 
-  List<Widget> _buildMessageItems(
-    BuildContext context,
-    TailPhoneController controller,
-    List<SmsMessage> messages,
-  ) {
-    final items = <Widget>[];
-    String? lastDay;
-    for (final message in messages) {
-      final day = '${message.timestamp.year}-${message.timestamp.month}-${message.timestamp.day}';
-      if (day != lastDay) {
-        lastDay = day;
-        items.add(_DayDivider(label: formatDayLabel(message.timestamp)));
-      }
-      items.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: _MessageBubble(
-            key: ValueKey('sms-${message.key}'),
-            message: message,
-            controller: controller,
-            onRetry: message.incoming ? null : () => _retry(controller, message),
-          ),
-        ),
-      );
-    }
-    return items;
-  }
 }
 
 class _ThreadNotice extends StatelessWidget {

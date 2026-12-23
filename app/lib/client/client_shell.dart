@@ -127,6 +127,7 @@ class _ClientTopBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(appControllerProvider);
+    final systemTailscale = controller.usesSystemTailnetClient && !controller.tailnetOnline;
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 8, 14, 6),
       child: Row(
@@ -138,6 +139,8 @@ class _ClientTopBar extends ConsumerWidget {
               alignment: Alignment.centerLeft,
               child: TailnetStatusBar(
                 tailnet: controller.tailnet,
+                label: systemTailscale ? '系统 Tailscale' : null,
+                onlineOverride: systemTailscale ? true : null,
                 onTap: () => _showTailnetSheet(context, ref),
               ),
             ),
@@ -156,29 +159,48 @@ class _ClientTopBar extends ConsumerWidget {
   void _showTailnetSheet(BuildContext context, WidgetRef ref) {
     final controller = ref.read(appControllerProvider);
     final tailnet = controller.tailnet;
+    final systemTailscale = controller.usesSystemTailnetClient && !controller.tailnetOnline;
     showActionSheet(
       context,
-      title: 'Tailnet 节点',
-      subtitle: '一个节点连接所有已配对备用机',
+      title: systemTailscale ? '系统 Tailscale' : 'Tailnet 节点',
+      subtitle: systemTailscale ? '主控通过系统 Tailscale 连接已配对备用机' : '一个节点连接所有已配对备用机',
       children: [
         TpCard(
           padding: const EdgeInsets.all(16),
           child: Column(
             children: [
-              TpInfoRow(label: '节点名称', value: tailnet.nodeName, mono: true),
-              const Divider(),
-              TpInfoRow(label: 'Tailnet IPv4', value: tailnet.nodeIp ?? '尚未分配', mono: true),
-              const Divider(),
-              TpInfoRow(label: '当前状态', value: tailnet.phase.label, valueColor: context.tp.primary),
-              if (tailnet.message != null) ...[
+              if (systemTailscale) ...[
+                const TpInfoRow(label: '连接方式', value: '系统 Tailnet 直连'),
+                const Divider(),
+                TpInfoRow(
+                  label: '当前状态',
+                  value: controller.onlineDeviceCount > 0 ? '已连接被控手机' : '等待连接被控手机',
+                  valueColor: context.tp.primary,
+                ),
                 const Divider(),
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: TpText(
-                    tailnet.message!,
+                    '主控不加入内置 tsnet 节点；系统 Tailscale 负责底层路由，应用使用端到端延迟。',
                     style: context.texts.bodySmall?.copyWith(color: context.tp.inkMuted, height: 1.55),
                   ),
                 ),
+              ] else ...[
+                TpInfoRow(label: '节点名称', value: tailnet.nodeName, mono: true),
+                const Divider(),
+                TpInfoRow(label: 'Tailnet IPv4', value: tailnet.nodeIp ?? '尚未分配', mono: true),
+                const Divider(),
+                TpInfoRow(label: '当前状态', value: tailnet.phase.label, valueColor: context.tp.primary),
+                if (tailnet.message != null) ...[
+                  const Divider(),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: TpText(
+                      tailnet.message!,
+                      style: context.texts.bodySmall?.copyWith(color: context.tp.inkMuted, height: 1.55),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),

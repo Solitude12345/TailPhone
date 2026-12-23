@@ -22,9 +22,7 @@ object NotificationChannels {
     const val CHANNEL_INCOMING_CALL_QUIET = "tailphone_incoming_call_quiet_v2"
     const val CHANNEL_SMS_PRIVATE = "tailphone_messages_private_v1"
 
-    const val FGS_TAG_CONTROLLER = "tailphone.fgs.controller"
     const val FGS_ID_CONTROLLER = 1001
-    const val FGS_TAG_HOST = "tailphone.fgs.host"
     const val FGS_ID_HOST = 1002
 
     /** 「停止远程控制」通知动作的 PendingIntent requestCode。 */
@@ -141,11 +139,21 @@ object NotificationChannels {
         )
     }
 
-    fun buildControllerNotification(context: Context, state: TailnetState): Notification {
+    fun buildControllerNotification(
+        context: Context,
+        state: TailnetState,
+        systemTailnet: Boolean = false,
+        connected: Boolean = false,
+    ): Notification {
+        val summary = when {
+            connected -> "已连接被控手机 · 正在管理已配对设备"
+            systemTailnet -> "系统 Tailnet 模式 · 正在管理已配对设备"
+            else -> tailnetSummary(state)
+        }
         val builder = Notification.Builder(context, CHANNEL_CONTROLLER)
             .setSmallIcon(R.drawable.ic_phone)
             .setContentTitle("TailPhone 主控运行中")
-            .setContentText(tailnetSummary(state))
+            .setContentText(summary)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

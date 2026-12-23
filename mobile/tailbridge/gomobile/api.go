@@ -41,6 +41,13 @@ func StartNodeWithSeedAndAuthKey(stateDir, nodeName, seedBase64, authKey string)
 	return tailbridge.StartNodeWithSeedAndAuthKey(stateDir, nodeName, seedBase64, authKey)
 }
 
+// CreateLocalIdentityWithSeed returns a node handle that only carries the
+// device identity for LAN-only/system-Tailnet handshakes. Unlike StartNode it
+// does not start tsnet or attempt any Tailscale login/network traffic.
+func CreateLocalIdentityWithSeed(stateDir, nodeName, seedBase64 string) (string, error) {
+	return tailbridge.CreateLocalIdentityWithSeed(stateDir, nodeName, seedBase64)
+}
+
 // NodeStatus returns the node status JSON (state, nodeId, ipv4, authUrl, ...).
 func NodeStatus(handle string) (string, error) {
 	return tailbridge.NodeStatus(handle)

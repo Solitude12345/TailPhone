@@ -275,9 +275,28 @@ class _HostHero extends StatelessWidget {
             right: -40,
             top: -30,
             bottom: -30,
-            width: 190,
+            width: 168,
             child: IgnorePointer(
-              child: Opacity(opacity: 0.42, child: const NetworkMesh(height: 210)),
+              child: Opacity(opacity: 0.22, child: const NetworkMesh(height: 210)),
+            ),
+          ),
+          // 深色渐变遮罩压在装饰拓扑图上，保证状态标题、说明与指标文字清晰可读。
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      colors.first.withValues(alpha: 0.95),
+                      colors.first.withValues(alpha: 0.74),
+                      colors.first.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.58, 1.0],
+                  ),
+                ),
+              ),
             ),
           ),
           Column(

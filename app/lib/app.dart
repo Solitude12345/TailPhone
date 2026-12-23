@@ -60,6 +60,11 @@ class _TailPhoneAppState extends ConsumerState<TailPhoneApp> with WidgetsBinding
     if (state == AppLifecycleState.resumed) {
       // 恢复时刷新应用锁/通知状态，并 pull 可能在后台错过的来电动作。
       unawaited(ref.read(appControllerProvider).onAppResumed());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      // 后台停止周期刷新与延迟测量，只保留事件轮询接收短信/来电通知。
+      ref.read(appControllerProvider).onAppPaused();
     }
   }
 

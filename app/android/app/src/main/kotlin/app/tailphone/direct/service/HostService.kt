@@ -157,7 +157,7 @@ class HostService : Service() {
         )
         try {
             getSystemService(NotificationManager::class.java)?.notify(
-                NotificationChannels.FGS_TAG_HOST, NotificationChannels.FGS_ID_HOST, notification,
+                NotificationChannels.FGS_ID_HOST, notification,
             )
         } catch (_: Throwable) {
         }
@@ -186,7 +186,7 @@ class HostService : Service() {
         }
         foregroundStarted = false
         try {
-            getSystemService(NotificationManager::class.java)?.cancel(NotificationChannels.FGS_TAG_HOST, NotificationChannels.FGS_ID_HOST)
+            getSystemService(NotificationManager::class.java)?.cancel(NotificationChannels.FGS_ID_HOST)
         } catch (_: Throwable) {
         }
         bridgeStateValue = reason

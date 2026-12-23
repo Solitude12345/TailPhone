@@ -125,11 +125,7 @@ class TailnetController private constructor(context: Context) {
         }
     }
 
-    /**
-     * 只确保本地节点身份存在，**不触发入网/登录**。
-     * 「系统 Tailnet 直连 / 局域网直连」的主控端不需要 App 自己入网，
-     * 但握手要用设备公钥派生 LANNodeID 并签名。
-     */
+    /** 确保完整 tsnet 节点存在（被控端托管 / 内置 tsnet 主控用）；会启动网络运行时。 */
     @Synchronized
     fun ensureLocalNode(nodeNameRaw: String): Map<String, Any?> {
         // 优先用已保存的节点名（加入 Tailnet 时写入），否则 tsnet 会用新 hostname
@@ -140,6 +136,21 @@ class TailnetController private constructor(context: Context) {
             ?: throw TailPhoneException(ErrorCodes.BRIDGE_UNAVAILABLE, BRIDGE_UNAVAILABLE_MESSAGE)
         val handle = activeDriver.ensureLocalNode(name)
             ?: throw TailPhoneException(ErrorCodes.BRIDGE_UNAVAILABLE, "未能创建本地节点身份")
+        return linkedMapOf("ok" to true, "nodeHandle" to handle, "nodeName" to name)
+    }
+
+    /**
+     * 只确保设备身份句柄存在，不启动 tsnet（系统 Tailscale / 局域网直连主控用）。
+     * 避免未入网的完整节点在后台每 5 秒重试登录，造成持续耗电和流量。
+     */
+    @Synchronized
+    fun ensureLocalIdentity(nodeNameRaw: String): Map<String, Any?> {
+        val saved = prefs.getString(KEY_NODE_NAME, "") ?: ""
+        val name = nodeNameRaw.trim().ifEmpty { saved.trim().ifEmpty { "tailphone-node" } }
+        val activeDriver = driver
+            ?: throw TailPhoneException(ErrorCodes.BRIDGE_UNAVAILABLE, BRIDGE_UNAVAILABLE_MESSAGE)
+        val handle = activeDriver.ensureLocalIdentity(name)
+            ?: throw TailPhoneException(ErrorCodes.BRIDGE_UNAVAILABLE, "未能创建设备身份")
         return linkedMapOf("ok" to true, "nodeHandle" to handle, "nodeName" to name)
     }
 

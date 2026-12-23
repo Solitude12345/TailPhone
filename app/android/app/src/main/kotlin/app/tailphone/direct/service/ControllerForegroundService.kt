@@ -7,12 +7,17 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import app.tailphone.direct.notify.CallNotificationManager
+import app.tailphone.direct.notify.IncomingSmsNotificationManager
 import app.tailphone.direct.notify.NotificationChannels
 import app.tailphone.direct.role.DeviceRoleGuard
 import app.tailphone.direct.role.Role
 import app.tailphone.direct.role.RoleManager
+import app.tailphone.direct.tailnet.ClientControlPlane
 import app.tailphone.direct.tailnet.TailnetController
+import org.json.JSONObject
 
 /**
  * 主控角色 (role=client) 的前台保活服务。
@@ -43,6 +48,8 @@ class ControllerForegroundService : Service() {
             val notification = NotificationChannels.buildControllerNotification(
                 this,
                 TailnetController.get(this).currentState(),
+                systemTailnet = isSystemTailnetMode(this),
+                connected = ClientControlPlane.get().status()["connected"] == true,
             )
             startForeground(
                 NotificationChannels.FGS_ID_CONTROLLER,
@@ -62,6 +69,7 @@ class ControllerForegroundService : Service() {
         startedGeneration = generation
         return try {
             running = true
+            if (backgroundMode) startBackgroundPump(applicationContext)
             START_NOT_STICKY
         } catch (error: Throwable) {
             Log.e(TAG, "Controller foreground start failed", error)
@@ -73,6 +81,7 @@ class ControllerForegroundService : Service() {
 
     override fun onDestroy() {
         running = false
+        stopBackgroundPump()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -86,14 +95,21 @@ class ControllerForegroundService : Service() {
             shutdown()
             return
         }
-        val notification = NotificationChannels.buildControllerNotification(this, TailnetController.get(this).currentState())
+        val notification = NotificationChannels.buildControllerNotification(
+            this,
+            TailnetController.get(this).currentState(),
+            systemTailnet = isSystemTailnetMode(this),
+            connected = ClientControlPlane.get().status()["connected"] == true,
+        )
         val nm = getSystemService(android.app.NotificationManager::class.java) ?: return
-        nm.notify(NotificationChannels.FGS_TAG_CONTROLLER, NotificationChannels.FGS_ID_CONTROLLER, notification)
+        // startForeground() 使用无 tag 的记录；后续更新必须沿用同一条通知，否则通知栏会出现两条。
+        nm.notify(NotificationChannels.FGS_ID_CONTROLLER, notification)
     }
 
     /** 同步清理：移除前台通知并停止服务。RoleManager 在主线程调用，可直接执行。 */
     private fun shutdown() {
         running = false
+        stopBackgroundPump()
         instance = null
         startedGeneration = -1L
         try {
@@ -102,7 +118,7 @@ class ControllerForegroundService : Service() {
         }
         try {
             val nm = getSystemService(android.app.NotificationManager::class.java)
-            nm?.cancel(NotificationChannels.FGS_TAG_CONTROLLER, NotificationChannels.FGS_ID_CONTROLLER)
+            nm?.cancel(NotificationChannels.FGS_ID_CONTROLLER)
         } catch (_: Throwable) {
         }
         stopSelf()
@@ -120,6 +136,117 @@ class ControllerForegroundService : Service() {
 
         @Volatile
         private var instance: ControllerForegroundService? = null
+
+        @Volatile
+        private var backgroundMode: Boolean = false
+        @Volatile
+        private var pumpRunning: Boolean = false
+        private var pumpThread: Thread? = null
+
+        private const val PREFS = "tailphone_client_mode"
+        private const val KEY_SYSTEM_TAILNET_CLIENT = "systemTailnetClient"
+
+        fun isSystemTailnetMode(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SYSTEM_TAILNET_CLIENT, false)
+
+        /** 由 Flutter 在切换/初始化“系统 Tailnet 直连”时同步，随后刷新主控常驻通知。 */
+        fun setSystemTailnetMode(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_SYSTEM_TAILNET_CLIENT, enabled).apply()
+            refreshNotification()
+        }
+
+        /** Flutter 进入后台时启动原生事件泵；回前台时停止并交还 Dart 消费。 */
+        fun setBackgroundMode(context: Context, background: Boolean) {
+            backgroundMode = background
+            if (background) startBackgroundPump(context.applicationContext) else stopBackgroundPump()
+        }
+
+        @Synchronized
+        private fun startBackgroundPump(context: Context) {
+            if (pumpRunning) return
+            pumpRunning = true
+            val app = context.applicationContext
+            pumpThread = Thread({
+                var nextReconnectAt = 0L
+                while (pumpRunning) {
+                    try {
+                        val cp = ClientControlPlane.get()
+                        val result = cp.drainEventsForBackground(64)
+                        val events = result["events"] as? List<*>
+                        events?.forEach { raw ->
+                            if (raw is String) handleBackgroundEvent(app, raw)
+                        }
+                        if (!cp.isConnected()) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now >= nextReconnectAt) {
+                                val reconnected = cp.reconnectSaved()["ok"] == true
+                                nextReconnectAt = SystemClock.elapsedRealtime() + if (reconnected) 0L else 3000L
+                            }
+                        } else {
+                            nextReconnectAt = 0L
+                        }
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "background event pump error: ${error.javaClass.simpleName}: ${error.message}")
+                    }
+                    try {
+                        Thread.sleep(700)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }, "tailphone-bg-events").also {
+                it.isDaemon = true
+                it.start()
+            }
+        }
+
+        @Synchronized
+        private fun stopBackgroundPump() {
+            pumpRunning = false
+            pumpThread?.interrupt()
+            pumpThread = null
+        }
+
+        private fun handleBackgroundEvent(context: Context, raw: String) {
+            val event = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            if (event.optString("type") != "control") return
+            val data = event.optJSONObject("data") ?: return
+            val op = data.optString("op")
+            val args = data.optJSONObject("args") ?: JSONObject()
+            val hostId = data.optString("hostId").ifEmpty { args.optString("hostId") }
+            if (hostId.isBlank()) return
+            when (op) {
+                "sms_received" -> {
+                    val message = args.optJSONObject("message") ?: args
+                    val smsId = message.optString("smsId").ifEmpty { args.optString("smsId") }
+                    if (smsId.isNotBlank()) {
+                        runCatching { IncomingSmsNotificationManager.notifySms(context, hostId, smsId) }
+                            .onFailure { Log.w(TAG, "background sms notify failed: ${it.javaClass.simpleName}") }
+                    }
+                }
+                "call_state" -> {
+                    val callId = data.optString("callId").ifEmpty { args.optString("callId") }
+                    val state = args.optString("state")
+                    if (callId.isNotBlank()) {
+                        when (state) {
+                            "ringing" -> {
+                                val number = args.optString("peer").ifEmpty { args.optString("number") }
+                                runCatching {
+                                    CallNotificationManager.notifyCall(context, hostId, callId, "ring", null, number)
+                                }.onFailure { Log.w(TAG, "background call ring failed: ${it.javaClass.simpleName}") }
+                            }
+                            "ended" -> {
+                                runCatching {
+                                    CallNotificationManager.notifyCall(context, hostId, callId, "stop")
+                                }.onFailure { Log.w(TAG, "background call stop failed: ${it.javaClass.simpleName}") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         @JvmStatic
         fun refreshNotification() {

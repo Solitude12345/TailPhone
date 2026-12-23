@@ -1,7 +1,7 @@
 /// 编译期版本常量，必须与 `pubspec.yaml` 的 `version:`（`name+build`）保持一致。
 /// 有单元测试校验两者一致，改版本号时请一起改。
-const String kAppVersionName = '0.1.0';
-const int kAppVersionCode = 1;
+const String kAppVersionName = '0.2.0';
+const int kAppVersionCode = 2;
 
 /// 更新数据源：项目自己的 GitHub 仓库 Releases。
 const String kAppGithubRepo = 'Solitude12345/TailPhone';

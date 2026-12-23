@@ -145,9 +145,9 @@ extension ConnectionQualityX on ConnectionQuality {
   String get label {
     switch (this) {
       case ConnectionQuality.direct:
-        return '直接连接';
+        return '直连';
       case ConnectionQuality.relayed:
-        return '加密中继';
+        return 'DERP 中继';
       case ConnectionQuality.unknown:
         return '路径未知';
     }
@@ -392,11 +392,14 @@ class TailPhoneDevice {
     required this.authorized,
     this.enabled = true,
     this.eventSeq = 0,
-    this.appVersion = '0.1.0',
+    this.appVersion = '0.2.0',
     this.lastSyncCursor,
     this.temperatureC = 34.0,
     this.storageTotalBytes = 0,
     this.storageFreeBytes = 0,
+    this.connectionTransport = 'unknown',
+    this.localAddress = '',
+    this.remoteAddress = '',
   });
 
   final String hostId;
@@ -428,6 +431,29 @@ class TailPhoneDevice {
 
   /// 被控端内部存储可用量（字节）。[storageTotalBytes] 为 0 时无意义。
   final int storageFreeBytes;
+
+  /// 控制面实际使用的传输：`tailnet`（内置 tsnet）、`system-tailnet`（系统 Tailscale）、
+  /// `lan`（局域网直连）或 `unknown`。这是路径展示和延迟解释的依据。
+  final String connectionTransport;
+
+  /// 本机与对端的实际连接地址（仅 IP，不含端口）；尚未连接时为空串。
+  final String localAddress;
+  final String remoteAddress;
+
+  /// 路径主标签：系统 Tailscale / 局域网直连不会被误写成“路径未知”。
+  String get pathLabel {
+    switch (connectionTransport) {
+      case 'lan':
+        return '局域网直连';
+      case 'system-tailnet':
+        return '系统 Tailscale';
+      default:
+        return quality.label;
+    }
+  }
+
+  bool get usesSystemTailscale => connectionTransport == 'system-tailnet';
+  bool get isLanDirect => connectionTransport == 'lan';
 
   /// 是否拿到了可展示的存储信息。
   bool get hasStorage => storageTotalBytes > 0;
@@ -464,6 +490,9 @@ class TailPhoneDevice {
         'temperatureC': temperatureC,
         'storageTotalBytes': storageTotalBytes,
         'storageFreeBytes': storageFreeBytes,
+        'connectionTransport': connectionTransport,
+        'localAddress': localAddress,
+        'remoteAddress': remoteAddress,
       };
 
   factory TailPhoneDevice.fromJson(Map<String, Object?> j) => TailPhoneDevice(
@@ -498,11 +527,14 @@ class TailPhoneDevice {
         authorized: (j['authorized'] as bool?) ?? false,
         enabled: (j['enabled'] as bool?) ?? true,
         eventSeq: (j['eventSeq'] as num?)?.toInt() ?? 0,
-        appVersion: (j['appVersion'] as String?) ?? '0.1.0',
+        appVersion: (j['appVersion'] as String?) ?? '0.2.0',
         lastSyncCursor: j['lastSyncCursor'] as String?,
         temperatureC: (j['temperatureC'] as num?)?.toDouble() ?? 34.0,
         storageTotalBytes: (j['storageTotalBytes'] as num?)?.toInt() ?? 0,
         storageFreeBytes: (j['storageFreeBytes'] as num?)?.toInt() ?? 0,
+        connectionTransport: (j['connectionTransport'] as String?) ?? 'unknown',
+        localAddress: (j['localAddress'] as String?) ?? '',
+        remoteAddress: (j['remoteAddress'] as String?) ?? '',
       );
 
   bool get reachable => authorized && enabled && online;
@@ -543,6 +575,9 @@ class TailPhoneDevice {
     double? temperatureC,
     int? storageTotalBytes,
     int? storageFreeBytes,
+    String? connectionTransport,
+    String? localAddress,
+    String? remoteAddress,
   }) {
     return TailPhoneDevice(
       hostId: hostId,
@@ -569,6 +604,9 @@ class TailPhoneDevice {
       temperatureC: temperatureC ?? this.temperatureC,
       storageTotalBytes: storageTotalBytes ?? this.storageTotalBytes,
       storageFreeBytes: storageFreeBytes ?? this.storageFreeBytes,
+      connectionTransport: connectionTransport ?? this.connectionTransport,
+      localAddress: localAddress ?? this.localAddress,
+      remoteAddress: remoteAddress ?? this.remoteAddress,
     );
   }
 }

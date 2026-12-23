@@ -93,13 +93,14 @@ interface TailnetDriver {
     /** 当前 tsnet 节点句柄；Dart 侧 getTailnetStatus / 控制面 / 媒体都用它定位节点。 */
     val nodeHandle: String?
 
-    /**
-     * 只确保本地存在一个节点句柄（= 设备身份），**不触发入网/登录**。
-     *
-     * 「系统 Tailnet 直连」与「局域网直连」都不要求主控 App 自己入网，但握手要用
-     * 设备公钥派生 LANNodeID 并签名，所以仍然需要一个节点实例。
-     */
+    /** 确保完整 tsnet 节点句柄存在（被控端托管 / 内置 tsnet 主控用）；会启动网络运行时。 */
     fun ensureLocalNode(nodeName: String): String? = nodeHandle
+
+    /**
+     * 只创建身份句柄，不启动 tsnet 网络运行时。主控在「系统 Tailscale / 局域网直连」
+     * 模式下握手只需要设备身份；默认实现退回 [ensureLocalNode] 以兼容旧驱动。
+     */
+    fun ensureLocalIdentity(nodeName: String): String? = ensureLocalNode(nodeName)
 
     /** 注销节点并清理节点登录状态。 */
     fun logout(nodeName: String): TailnetStatus

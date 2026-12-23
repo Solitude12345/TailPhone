@@ -1068,4 +1068,31 @@ const Map<String, String> kEnExactC = <String, String>{
       'The package is invalid or does not match this app. Check for updates again.',
   '该安装包版本不高于当前版本，无需更新。':
       'This package is not newer than the installed version; no update is needed.',
+  '直连': 'Direct',
+  'DERP 中继': 'DERP relay',
+  '系统 Tailscale': 'System Tailscale',
+  '同一 Tailnet 节点': 'Same Tailnet node',
+  '主控通过系统 Tailscale 连接已配对备用机':
+      'The Controller reaches paired phones through System Tailscale',
+  '连接方式': 'Connection',
+  '已连接被控手机': 'Connected to Host',
+  '等待连接被控手机': 'Waiting for Host connection',
+  '主控不加入内置 tsnet 节点；系统 Tailscale 负责底层路由，应用使用端到端延迟。':
+      'The Controller does not join the built-in tsnet node; System Tailscale chooses the route and the app uses end-to-end latency.',
+  '系统 Tailscale 已启用，随时接听与回复。':
+      'System Tailscale is enabled. Answer and reply anytime.',
+  '连接路径': 'Connection path',
+  '本机 IP': 'Local IP',
+  '对端 IP': 'Peer IP',
+  '测量中…': 'Measuring…',
+  '系统 Tailscale 负责底层路由，直连或 DERP 中继由系统选择，应用只能测量端到端延迟。':
+      'System Tailscale chooses the underlying direct or DERP relay path; the app can only measure end-to-end latency.',
+  '局域网明文 TCP 直连，不经过 Tailnet。':
+      'Plaintext TCP direct on the LAN, bypassing Tailnet.',
+  '流量经 DERP 中继；当前仅显示端到端往返延迟。':
+      'Traffic relays through DERP; only end-to-end round-trip latency is available.',
+  '直连路径；当前仅显示端到端往返延迟。':
+      'Direct path; only end-to-end round-trip latency is available.',
+  '尚未取得该连接的直连/DERP 类型与分段延迟。':
+      'The direct/DERP type and per-segment latency are not available for this connection.',
 };

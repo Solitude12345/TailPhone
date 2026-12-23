@@ -313,6 +313,54 @@ func (s *bridgeService) startNodeWithSeed(stateDir, nodeName, authKey, seedBase6
 	return s.startNodeFromConfig(cfg, signer)
 }
 
+// CreateLocalIdentityWithSeed registers a lightweight node handle that holds
+// only the device identity. It never starts tsnet, listens, dials, or contacts
+// the Tailscale control plane. LAN-only and system-Tailnet controllers need
+// exactly this: their identity signs the pairing handshake, while the OS (or
+// the LAN) carries the actual TCP traffic. Starting a full unjoined tsnet
+// node here would retry interactive login forever and waste battery/data.
+func CreateLocalIdentityWithSeed(stateDir, nodeName, seedBase64 string) (string, error) {
+	cfg := NodeConfig{StateDir: stateDir, Hostname: nodeName}
+	if err := ValidateNodeConfig(cfg); err != nil {
+		return "", err
+	}
+	absDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if err := ensurePrivateDir(absDir); err != nil {
+		return "", err
+	}
+	signer, err := signerFromSeedBase64(seedBase64)
+	if err != nil {
+		return "", err
+	}
+	var identity *Identity
+	preview := false
+	if signer == nil {
+		id, err := loadOrCreatePreviewIdentity(absDir)
+		if err != nil {
+			return "", err
+		}
+		identity = id
+		preview = true
+	} else {
+		id, err := NewIdentity(signer)
+		if err != nil {
+			return "", err
+		}
+		identity = id
+	}
+	bn := &bridgeNode{identity: identity, preview: preview, stateDir: absDir}
+	s := defaultBridge
+	s.mu.Lock()
+	handle := s.newHandleLocked("node")
+	bn.handle = handle
+	s.nodes[handle] = bn
+	s.mu.Unlock()
+	return handle, nil
+}
+
 // signerFromSeedBase64 decodes a 32-byte Ed25519 seed into a software signer.
 // An empty value returns a nil Signer, which keeps the legacy on-disk preview
 // identity so old callers keep working. The decoded seed is wiped after the
@@ -581,7 +629,9 @@ func CloseNode(handle string) error {
 	for _, bl := range listeners {
 		keep(closeBridgeListener(bl))
 	}
-	keep(bn.node.Close())
+	if bn.node != nil {
+		keep(bn.node.Close())
+	}
 	return firstErr
 }
 
@@ -1267,6 +1317,9 @@ func ConnectControl(nodeHandle, configJSON string) (string, error) {
 	var cfg connectControlConfig
 	if err := decodeBridgeConfig(configJSON, &cfg); err != nil {
 		return "", err
+	}
+	if !cfg.LANOnly && bn.node == nil {
+		return "", protoErr(ErrCodePeerUnverified, "local node is identity-only; join Tailnet before using the built-in tsnet transport")
 	}
 	if cfg.DeviceName == "" {
 		cfg.DeviceName = "TailPhone Client"

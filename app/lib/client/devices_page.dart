@@ -108,6 +108,9 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
               _PageIntro(
                 online: online,
                 offline: offline,
+                networkLabel: controller.usesSystemTailnetClient && !controller.tailnetOnline
+                    ? '系统 Tailscale'
+                    : '同一 Tailnet 节点',
                 onAdd: () => context.push('/client/devices/scan'),
               ),
               const SizedBox(height: 18),
@@ -224,10 +227,16 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
 }
 
 class _PageIntro extends StatelessWidget {
-  const _PageIntro({required this.online, required this.offline, required this.onAdd});
+  const _PageIntro({
+    required this.online,
+    required this.offline,
+    required this.networkLabel,
+    required this.onAdd,
+  });
 
   final int online;
   final int offline;
+  final String networkLabel;
   final VoidCallback onAdd;
 
   @override
@@ -248,7 +257,7 @@ class _PageIntro extends StatelessWidget {
                   const SizedBox(width: 2),
                   Flexible(
                     child: TpText(
-                      '$online 台在线${offline > 0 ? ' · $offline 台离线' : ''} · 同一 Tailnet 节点',
+                      '$online 台在线${offline > 0 ? ' · $offline 台离线' : ''} · $networkLabel',
                       style: context.texts.bodySmall?.copyWith(color: c.inkMuted, fontSize: 13),
                     ),
                   ),
@@ -281,6 +290,7 @@ class _NetworkHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.tp;
+    final systemTailscale = controller.usesSystemTailnetClient && !controller.tailnetOnline;
     final activeSims = controller.devices
         .where((d) => d.reachable)
         .expand((d) => d.activeSims)
@@ -302,7 +312,9 @@ class _NetworkHero extends StatelessWidget {
       glyph = Icons.ring_volume_rounded;
     } else {
       title = '所有号码，\n都在手边。';
-      subtitle = '1 个节点连接 ${controller.onlineDeviceCount} 台备用机，随时接听与回复。';
+      subtitle = systemTailscale
+          ? '系统 Tailscale 已启用，随时接听与回复。'
+          : '1 个节点连接 ${controller.onlineDeviceCount} 台备用机，随时接听与回复。';
       glyph = Icons.hub_rounded;
     }
     return TpCard(
@@ -323,13 +335,32 @@ class _NetworkHero extends StatelessWidget {
             right: -24,
             top: -38,
             bottom: -38,
-            width: 190,
+            width: 168,
             child: IgnorePointer(
               child: Opacity(
-                opacity: 0.8,
+                opacity: 0.30,
                 child: Transform.scale(
                   scale: 1.12,
                   child: const NetworkMesh(height: 190),
+                ),
+              ),
+            ),
+          ),
+          // 深色渐变遮罩压在装饰拓扑图上，保证标题与指标文字始终有足够对比度。
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      const Color(0xFF0E3D38).withValues(alpha: 0.94),
+                      const Color(0xFF0E3D38).withValues(alpha: 0.72),
+                      const Color(0xFF0E3D38).withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.58, 1.0],
+                  ),
                 ),
               ),
             ),
@@ -349,9 +380,9 @@ class _NetworkHero extends StatelessWidget {
                     child: Icon(glyph, size: 16, color: const Color(0xFF64E8CF)),
                   ),
                   const SizedBox(width: 8),
-                  const TpText(
-                    'PRIVATE MESH',
-                    style: TextStyle(
+                  TpText(
+                    systemTailscale ? 'SYSTEM TAILSCALE' : 'PRIVATE MESH',
+                    style: const TextStyle(
                       fontFamily: 'JetBrainsMono',
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
@@ -360,7 +391,12 @@ class _NetworkHero extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  const TpBadge('内置 Tailnet', tone: TpBadgeTone.onDark, icon: Icons.lock_outline_rounded, dense: true),
+                  TpBadge(
+                    systemTailscale ? '系统 Tailscale' : '内置 Tailnet',
+                    tone: TpBadgeTone.onDark,
+                    icon: Icons.lock_outline_rounded,
+                    dense: true,
+                  ),
                 ],
               ),
               const SizedBox(height: 22),
@@ -642,16 +678,17 @@ class _DeviceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.tp;
     final online = device.reachable;
-    final qualityIcon = device.quality == ConnectionQuality.direct
+    final pathDirect = device.quality == ConnectionQuality.direct || device.isLanDirect;
+    final qualityIcon = pathDirect
         ? Icons.bolt_rounded
         : (device.quality == ConnectionQuality.relayed
             ? Icons.swap_horiz_rounded
-            : Icons.help_outline_rounded);
-    final qualityTone = device.quality == ConnectionQuality.direct
+            : (device.usesSystemTailscale ? Icons.hub_rounded : Icons.help_outline_rounded));
+    final qualityTone = pathDirect
         ? TpBadgeTone.success
         : (device.quality == ConnectionQuality.relayed
             ? TpBadgeTone.info
-            : TpBadgeTone.neutral);
+            : (device.usesSystemTailscale ? TpBadgeTone.primary : TpBadgeTone.neutral));
     final specParts = [device.model.trim(), device.osVersion.trim()].where((part) => part.isNotEmpty).toList();
     final specText = specParts.isEmpty ? tr('正在同步设备信息') : specParts.join(' · ');
     return TpCard(
@@ -739,7 +776,7 @@ class _DeviceCard extends StatelessWidget {
           Row(
             children: [
               TpBadge(
-                online ? device.quality.label : '上次同步 ${relativeTime(device.lastSeen)}',
+                online ? device.pathLabel : '上次同步 ${relativeTime(device.lastSeen)}',
                 tone: online ? qualityTone : TpBadgeTone.neutral,
                 icon: online ? qualityIcon : Icons.schedule_rounded,
                 dense: true,
