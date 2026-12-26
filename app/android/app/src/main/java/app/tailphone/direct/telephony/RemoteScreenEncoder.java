@@ -171,43 +171,48 @@ public final class RemoteScreenEncoder {
 
                 Throwable lastFailure = null;
                 for (String candidate : candidates) {
-                    MediaCodec created = null;
-                    Surface surface = null;
-                    try {
-                        created = MediaCodec.createByCodecName(candidate);
-                        String actual = created.getName();
-                        if (isUnreliableEncoder(actual)) {
-                            // 创建后再校验一次：某些设备 createByCodecName 会解析到别名。
-                            created.release();
-                            continue;
-                        }
-                        MediaFormat format = buildFormat();
-                        created.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                        prepareLooper();
-                        surface = created.createInputSurface();
-                        startCapture(surface, display);
-                        created.start();
-
-                        codec = created;
-                        inputSurface = surface;
-                        codecName = actual;
-                        running = true;
-                        encodeThread = new Thread(this::encodeLoop, "tailphone-h264-encoder");
-                        encodeThread.setDaemon(true);
-                        encodeThread.start();
-                        return true;
-                    } catch (Throwable failure) {
-                        lastFailure = unwrap(failure);
-                        closeCodec(created);
-                        if (surface != null) {
-                            try {
-                                surface.release();
-                            } catch (Throwable ignored) {
+                    // 部分 OEM 编码器（例如 OPPO 的 qcom.encoder.avc / c2.qti.avc.encoder）
+                    // 会直接拒绝 KEY_LOW_LATENCY / KEY_LATENCY，configure 返回 -22。
+                    // 先尝试全量低延迟参数，失败后逐级退回兼容参数，避免远程控制完全没有画面。
+                    for (int formatLevel = 2; formatLevel >= 0; formatLevel--) {
+                        MediaCodec created = null;
+                        Surface surface = null;
+                        try {
+                            created = MediaCodec.createByCodecName(candidate);
+                            String actual = created.getName();
+                            if (isUnreliableEncoder(actual)) {
+                                // 创建后再校验一次：某些设备 createByCodecName 会解析到别名。
+                                created.release();
+                                break;
                             }
+                            MediaFormat format = buildFormat(formatLevel);
+                            created.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                            prepareLooper();
+                            surface = created.createInputSurface();
+                            startCapture(surface, display);
+                            created.start();
+
+                            codec = created;
+                            inputSurface = surface;
+                            codecName = actual;
+                            running = true;
+                            encodeThread = new Thread(this::encodeLoop, "tailphone-h264-encoder");
+                            encodeThread.setDaemon(true);
+                            encodeThread.start();
+                            return true;
+                        } catch (Throwable failure) {
+                            lastFailure = unwrap(failure);
+                            closeCodec(created);
+                            if (surface != null) {
+                                try {
+                                    surface.release();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            releaseCapture();
+                            codec = null;
+                            inputSurface = null;
                         }
-                        releaseCapture();
-                        codec = null;
-                        inputSurface = null;
                     }
                 }
                 throw new IllegalStateException(
@@ -711,29 +716,36 @@ public final class RemoteScreenEncoder {
 
     // ------------------------------------------------------------------ 编码器
 
-    private MediaFormat buildFormat() {
+    /**
+     * formatLevel: 2=低延迟全量参数；1=去掉低延迟提示但保留帧率/优先级提示；0=仅基础 H.264 参数。
+     */
+    private MediaFormat buildFormat(int formatLevel) {
         MediaFormat format = new MediaFormat();
         format.setString(MediaFormat.KEY_MIME, MIME_TYPE);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SECONDS);
-        // 低延迟核心：无 B 帧。
-        format.setInteger("max-bframes", 0);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        if (formatLevel >= 1) {
+            // 低延迟核心：无 B 帧。
+            format.setInteger("max-bframes", 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
+            }
+            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_PREVIOUS_FRAME_AFTER_US);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
+        if (formatLevel >= 2) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                format.setInteger(MediaFormat.KEY_LATENCY, 1);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            format.setInteger(MediaFormat.KEY_LATENCY, 1);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-        }
-        format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_PREVIOUS_FRAME_AFTER_US);
         format.setInteger(MediaFormat.KEY_WIDTH, videoWidth);
         format.setInteger(MediaFormat.KEY_HEIGHT, videoHeight);
         return format;

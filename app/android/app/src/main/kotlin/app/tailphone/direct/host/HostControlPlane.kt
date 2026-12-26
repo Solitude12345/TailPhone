@@ -1,9 +1,12 @@
 package app.tailphone.direct.host
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import app.tailphone.direct.core.ErrorCodes
 import app.tailphone.direct.core.TailPhoneException
 import app.tailphone.direct.service.HostService
 import app.tailphone.gomobile.Gomobile
@@ -48,6 +51,10 @@ class HostControlPlane private constructor(private val context: Context) {
     private var activeCallId: String? = null
     private var activeCallDirection: String? = null
     private var pendingDialCallId: String? = null
+    // 设置页「测试通知」触发的合成来电：只走实时信令，不写被控端的真实通话状态。
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val testCallLock = Any()
+    private val testCallIds = LinkedHashSet<String>()
     @Volatile private var defaultProfileId = "sim1"
     private val telephonyEventSink: (String) -> Unit = { value -> handleTelephonyEvent(value) }
     // WebRTC 语音桥：通话 PCM 下行交给 Go，Go 的远端 PCM 上行由独立 20ms 线程拉回注入。
@@ -239,6 +246,8 @@ class HostControlPlane private constructor(private val context: Context) {
         drainRunning = false
         drainGeneration++
         stopVoicePump()
+        mainHandler.removeCallbacksAndMessages(null)
+        synchronized(testCallLock) { testCallIds.clear() }
         runCatching { HostService.telephony()?.let { it.setEventListener(null); it.setPcmListener(null) } }
         lastSmsId = -1L
         synchronized(callLock) {
@@ -1040,15 +1049,152 @@ class HostControlPlane private constructor(private val context: Context) {
         lastSmsId = maxSeen
     }
 
-    private fun publishHostEvent(op: String, callId: String?, args: JSONObject) {
-        val handle = listenerHandle ?: return
+    // ------------------------------------------------------------ 测试通知
+
+    /**
+     * 被控端设置页「测试通知」：通过真实的 Direct v3 事件总线广播一条合成事件。
+     *
+     * 这不是在主控本地直接弹通知——事件会经 Go 的 host.Publish 广播给每一台
+     * 已鉴权的主控，由主控侧走和真实短信/来电完全相同的处理与系统通知渠道。
+     * 合成短信/来电使用 `test-` 前缀，主控端不会把它们写进真实收件箱或通话记录；
+     * 测试来电不带接听/挂断动作，并会在响铃一段时间后自动结束。
+     */
+    @Synchronized
+    fun publishTestNotification(kind: String): Map<String, Any?> {
+        if (!running) {
+            throw TailPhoneException("hosting_off", "请先开启远程托管，再发送测试通知。")
+        }
+        val now = System.currentTimeMillis()
+        val profile = defaultProfileId.ifBlank { "sim1" }
+        return when (kind) {
+            "sms" -> {
+                val smsId = "test-sms-$now"
+                val record = JSONObject().apply {
+                    put("smsId", smsId)
+                    put("profileId", profile)
+                    put("peer", "10086")
+                    put("body", "TailPhone 测试短信通知：如果你在主控端看到这条横幅，说明新短信通知链路工作正常。")
+                    put("timestampMs", now)
+                    put("direction", "incoming")
+                    put("status", "delivered")
+                }
+                val args = JSONObject().put("message", record)
+                publishHostEventStrict("sms_received", null, args)
+                linkedMapOf(
+                    "ok" to true,
+                    "kind" to kind,
+                    "op" to "sms_received",
+                    "eventId" to smsId,
+                )
+            }
+            "call_ring" -> {
+                val callId = "test-call-$now"
+                publishTestRing(callId, profile)
+                scheduleTestCallEnd(callId, TEST_RING_MS, missed = false)
+                linkedMapOf(
+                    "ok" to true,
+                    "kind" to kind,
+                    "op" to "call_state",
+                    "eventId" to callId,
+                    "autoEndMs" to TEST_RING_MS,
+                )
+            }
+            "call_concurrent" -> {
+                val first = "test-call-$now-a"
+                val second = "test-call-$now-b"
+                publishTestRing(first, profile)
+                publishTestRing(second, profile)
+                scheduleTestCallEnd(first, TEST_RING_MS, missed = false)
+                scheduleTestCallEnd(second, TEST_RING_MS, missed = false)
+                linkedMapOf(
+                    "ok" to true,
+                    "kind" to kind,
+                    "op" to "call_state",
+                    "eventIds" to listOf(first, second),
+                    "autoEndMs" to TEST_RING_MS,
+                )
+            }
+            "call_missed" -> {
+                val callId = "test-missed-$now"
+                publishTestRing(callId, profile)
+                scheduleTestCallEnd(callId, TEST_MISSED_RING_MS, missed = true)
+                linkedMapOf(
+                    "ok" to true,
+                    "kind" to kind,
+                    "op" to "call_state",
+                    "eventId" to callId,
+                    "autoEndMs" to TEST_MISSED_RING_MS,
+                )
+            }
+            "call_end" -> {
+                val ended = endAllTestCalls()
+                linkedMapOf("ok" to true, "kind" to kind, "ended" to ended)
+            }
+            else -> throw TailPhoneException(ErrorCodes.INVALID_ARGUMENTS, "未知的测试通知类型：$kind")
+        }
+    }
+
+    private fun publishTestRing(callId: String, profileId: String) {
+        val args = JSONObject().apply {
+            put("state", "ringing")
+            put("direction", "incoming")
+            put("profileId", profileId)
+            put("peer", "10086")
+        }
+        publishHostEventStrict("call_state", callId, args)
+        synchronized(testCallLock) { testCallIds.add(callId) }
+    }
+
+    private fun scheduleTestCallEnd(callId: String, delayMs: Long, missed: Boolean) {
+        mainHandler.postDelayed({
+            if (!running) return@postDelayed
+            val stillActive = synchronized(testCallLock) { testCallIds.remove(callId) }
+            if (!stillActive) return@postDelayed
+            val args = JSONObject().apply {
+                put("state", "ended")
+                put("direction", "incoming")
+                put("profileId", defaultProfileId.ifBlank { "sim1" })
+                put("reason", if (missed) "missed" else "ended")
+            }
+            runCatching { publishHostEventStrict("call_state", callId, args) }
+                .onFailure { Log.w(TAG, "test call end publish failed: ${it.javaClass.simpleName}") }
+        }, delayMs)
+    }
+
+    private fun endAllTestCalls(): Int {
+        val ids = synchronized(testCallLock) {
+            val copy = testCallIds.toList()
+            testCallIds.clear()
+            copy
+        }
+        var ended = 0
+        for (callId in ids) {
+            val args = JSONObject().apply {
+                put("state", "ended")
+                put("direction", "incoming")
+                put("profileId", defaultProfileId.ifBlank { "sim1" })
+                put("reason", "ended")
+            }
+            runCatching { publishHostEventStrict("call_state", callId, args) }
+                .onSuccess { ended++ }
+                .onFailure { Log.w(TAG, "test call end publish failed: ${it.javaClass.simpleName}") }
+        }
+        return ended
+    }
+
+    private fun publishHostEventStrict(op: String, callId: String?, args: JSONObject): String {
+        val handle = listenerHandle ?: throw TailPhoneException("hosting_off", "托管未运行，无法广播测试通知。")
         val payload = JSONObject().apply {
             put("op", op)
             if (!callId.isNullOrBlank()) put("callId", callId)
             put("args", args)
         }
+        return Gomobile.publishHostEvent(handle, payload.toString())
+    }
+
+    private fun publishHostEvent(op: String, callId: String?, args: JSONObject) {
         try {
-            Gomobile.publishHostEvent(handle, payload.toString())
+            publishHostEventStrict(op, callId, args)
         } catch (error: Throwable) {
             Log.w(TAG, "publishHostEvent $op failed: ${error.message}")
         }
@@ -1072,6 +1218,8 @@ class HostControlPlane private constructor(private val context: Context) {
     companion object {
         private const val TAG = "HostControlPlane"
         private const val SMS_POLL_INTERVAL_MS = 2000L
+        private const val TEST_RING_MS = 10_000L
+        private const val TEST_MISSED_RING_MS = 3_000L
         private const val MAX_CLIENT_PERMISSIONS = 32
         private val MEDIA_CONTROL_OPS = setOf(
             "reserve", "offer", "candidate", "media_ready", "media_stats", "release",

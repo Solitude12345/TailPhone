@@ -12,6 +12,7 @@ import app.tailphone.direct.core.TailPhoneException
 import app.tailphone.direct.host.BridgeProvider
 import app.tailphone.direct.host.TelephonyBridgeController
 import app.tailphone.direct.notify.CallNotificationManager
+import app.tailphone.direct.notify.NotificationHistoryStore
 import app.tailphone.direct.host.HostControlPlane
 import app.tailphone.direct.privilege.RootActivationChannel
 import app.tailphone.direct.service.ControllerForegroundService
@@ -105,7 +106,14 @@ class RoleManager private constructor(context: Context) {
                 if (persisted.role == Role.HOST || persisted.pendingRole == Role.HOST) {
                     BridgeProvider.deactivateDirect(app)
                 }
-                CallNotificationManager.clearAll(app)
+                // 主控进程被系统杀掉/强制停止后也会走这里。若直接把所有通知连同
+                // 持久化历史一起清掉，历史提醒就永远恢复不出来：只撤掉已失效的
+                // 响铃通知，短信/未接来电历史留给下面恢复。被控或切换中的恢复仍清空。
+                if (persisted.role == Role.CLIENT && persisted.pendingRole == null) {
+                    CallNotificationManager.cancelStaleRinging(app)
+                } else {
+                    CallNotificationManager.clearAll(app)
+                }
                 CallAudioRouter.reset(app)
             }.exceptionOrNull()
             if (cleanupError != null) {
@@ -117,8 +125,19 @@ class RoleManager private constructor(context: Context) {
             state = RoleStateMachine.finishRecovery(state)
             runCatching { persistLocked() }
         }
-        // 清理上一个进程可能残留的所有本应用通知；此刻本进程尚未启动任何前台服务。
-        runCatching { app.getSystemService(android.app.NotificationManager::class.java)?.cancelAll() }
+        // 之前这里无条件 cancelAll()：每次进程启动都会把还没点掉的新短信/未接来电提醒
+        // 全部清掉，重新同步短信历史又不会补通知，于是通知栏永远只剩「主控运行中」。
+        //
+        // 现在：主控角色保留持久化的通知历史并静默恢复到通知栏（只清掉已失去代次/会话
+        // 校验的陈旧响铃通知）；被控/未托管/角色切换中的恢复仍清空全部提醒与历史。
+        if (state.role == Role.CLIENT && state.switchState == SwitchState.IDLE) {
+            Log.i("TailPhoneRole", "init role=client idle needsRecovery=${restored.needsRecovery} history restore")
+            runCatching { CallNotificationManager.cancelStaleRinging(app) }
+            runCatching { NotificationHistoryStore.restoreClientHistory(app) }
+        } else {
+            Log.i("TailPhoneRole", "init role=${state.role} switch=${state.switchState} needsRecovery=${restored.needsRecovery} clear all")
+            runCatching { CallNotificationManager.clearAll(app) }
+        }
         initialized = true
         if (state.role == Role.HOST) {
             refreshActivationLocked(explicit = false)
@@ -139,7 +158,40 @@ class RoleManager private constructor(context: Context) {
         ) {
             Log.i("TailPhoneAutostart", "onProcessStart autoResume")
             runCatching { autoResumeHostingLocked() }
+            if (!state.hosting && rootAutoHostEnabled()) {
+                // 应用升级/进程重建会终止 root instrumentation，仅靠 autoResume 会因特权桥
+                // 尚未就绪而失败。后台等待桥接完成后补齐托管；确实缺失时用 root 重新拉起。
+                Thread({ ensureUnattendedHosting() }, "tailphone-root-autoresume").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
         }
+    }
+
+    private fun rootAutoHostEnabled(): Boolean =
+        app.getSharedPreferences("tailphone_host_autostart", Context.MODE_PRIVATE)
+            .getBoolean("rootAutoHost", false)
+
+    private fun ensureUnattendedHosting() {
+        repeat(10) {
+            if (state.hosting) return
+            if (runCatching { autoResumeHostingLocked() }.isSuccess && state.hosting) return
+            try {
+                Thread.sleep(500)
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
+        if (state.hosting) return
+        val prefs = app.getSharedPreferences("tailphone_host_autostart", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong("lastRootAutoAttemptAt", 0L)
+        if (now - last < 30_000L) return
+        prefs.edit().putLong("lastRootAutoAttemptAt", now).apply()
+        val ok = runCatching { RootActivationChannel.activate(app.packageName) }.getOrDefault(false)
+        if (ok) prefs.edit().putString("activationChannel", "root").apply()
+        Log.i("TailPhoneAutostart", "onProcessStart root auto reactivate=$ok")
     }
 
     /** MainActivity 进入前台时调用：恢复主控前台通知，或刷新被控激活状态；绝不自动开启托管。 */
@@ -157,6 +209,9 @@ class RoleManager private constructor(context: Context) {
         if (state.switchState != SwitchState.IDLE) return
         when (state.role) {
             Role.CLIENT -> {
+                // 用户点击了自动取消的短信通知后回到前台：把已不在通知栏里的历史记录删掉，
+                // 避免下次进程重启又“复活”用户已经看过的提醒。
+                runCatching { NotificationHistoryStore.pruneMissing(app) }
                 if (!ControllerForegroundService.running) {
                     try {
                         startControllerLocked()
@@ -185,6 +240,17 @@ class RoleManager private constructor(context: Context) {
         if (state.switchState == SwitchState.RECOVERING) {
             runCatching { finishRecoveryLocked() }
         }
+        if (state.role == Role.CLIENT) {
+            // 主控端：用户还没有点掉的新短信/未接来电提醒属于通知历史，开机/应用升级
+            // （以及部分 ROM 在 force-stop 后补发的 BOOT_COMPLETED）都不应该清掉。
+            // 这里也不停止可能正由刚启动的界面拉起的主控前台服务，否则会触发
+            // ForegroundServiceDidNotStartInTimeException；真开机时它本来就没有在运行。
+            // 代次在进程初始化时已经递增过一次，不需要在广播里再递增。
+            runCatching { CallNotificationManager.cancelStaleRinging(app) }
+            runCatching { NotificationHistoryStore.restoreClientHistory(app) }
+            Log.i("TailPhoneAutostart", "client boot/replace: keep notification history and controller service")
+            return snapshotMapLocked()
+        }
         // 无人值守：只有用户手动取消托管（setHosting(false)）才清除意图。
         val wanted = persistedWanted || (state.role == Role.HOST && (state.hostingRequested || state.hosting))
         Log.i("TailPhoneAutostart", "onBoot wanted=$wanted persistedWanted=$persistedWanted role=${state.role}")
@@ -193,6 +259,13 @@ class RoleManager private constructor(context: Context) {
         var rootActivated = false
         if (wanted) {
             rootActivated = runCatching { RootActivationChannel.activate(app.packageName) }.getOrDefault(false)
+            if (rootActivated) {
+                app.getSharedPreferences("tailphone_host_autostart", Context.MODE_PRIVATE).edit()
+                    .putBoolean("rootAutoHost", true)
+                    .putString("activationChannel", "root")
+                    .putLong("lastRootAutoAttemptAt", System.currentTimeMillis())
+                    .apply()
+            }
             Log.i("TailPhoneAutostart", "root activate=$rootActivated")
         }
         runCatching { HostService.stopNow(app, "设备重启或应用升级，需要重新激活", destroyRemote = true) }

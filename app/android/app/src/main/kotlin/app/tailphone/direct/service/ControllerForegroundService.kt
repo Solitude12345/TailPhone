@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import app.tailphone.direct.notify.CallNotificationManager
@@ -145,6 +146,16 @@ class ControllerForegroundService : Service() {
 
         private const val PREFS = "tailphone_client_mode"
         private const val KEY_SYSTEM_TAILNET_CLIENT = "systemTailnetClient"
+        /** 后台心跳间隔：与 dsh-Go 的 WebSocket 心跳一致，既刷新 NAT/tsnet 连接，也不频繁唤醒基带。 */
+        private const val BG_PING_INTERVAL_MS = 15_000L
+        private const val BG_PING_TIMEOUT_MS = 4_000L
+        private const val BG_PING_RETRY_MS = 3_000L
+        /** 单次 ping 超时可能只是 Host 正忙于处理短信历史；连续两次才判定连接僵死。 */
+        private const val BG_PING_MAX_MISSES = 2
+        /** 后台事件泵轮询仅访问本进程的 Go 事件队列，不走网络；1.5 秒足够及时且减少 CPU 唤醒。 */
+        private const val BG_POLL_INTERVAL_MS = 1_500L
+        private const val BG_RECONNECT_MIN_MS = 3_000L
+        private const val BG_RECONNECT_MAX_MS = 30_000L
 
         fun isSystemTailnetMode(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -168,8 +179,16 @@ class ControllerForegroundService : Service() {
             if (pumpRunning) return
             pumpRunning = true
             val app = context.applicationContext
+            // 后台并不是“没有界面的前台”：没有界面轮询时，只有这里维持连接/接收事件。
+            // 屏灭后 CPU 休眠会冻结这个线程，连接也会变成半开死连接；只持最小范围的
+            // PARTIAL_WAKE_LOCK 保证心跳和事件泵能继续运行。不持 Wi-Fi 高性能锁、不跑
+            // 静音音频/定位，网络流量只有 15 秒一次的轻量 ping。
+            acquirePumpWakeLock(app)
             pumpThread = Thread({
                 var nextReconnectAt = 0L
+                var nextPingAt = 0L
+                var reconnectDelayMs = BG_RECONNECT_MIN_MS
+                var pingFailures = 0
                 while (pumpRunning) {
                     try {
                         val cp = ClientControlPlane.get()
@@ -178,20 +197,63 @@ class ControllerForegroundService : Service() {
                         events?.forEach { raw ->
                             if (raw is String) handleBackgroundEvent(app, raw)
                         }
+                        val now = SystemClock.elapsedRealtime()
                         if (!cp.isConnected()) {
-                            val now = SystemClock.elapsedRealtime()
                             if (now >= nextReconnectAt) {
                                 val reconnected = cp.reconnectSaved()["ok"] == true
-                                nextReconnectAt = SystemClock.elapsedRealtime() + if (reconnected) 0L else 3000L
+                                if (reconnected) {
+                                    reconnectDelayMs = BG_RECONNECT_MIN_MS
+                                    nextReconnectAt = 0L
+                                    nextPingAt = SystemClock.elapsedRealtime() + BG_PING_INTERVAL_MS
+                                    pingFailures = 0
+                                } else {
+                                    // Host 离线时指数退避，避免每 3 秒醒一次基带重连。
+                                    nextReconnectAt = SystemClock.elapsedRealtime() + reconnectDelayMs
+                                    reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(BG_RECONNECT_MAX_MS)
+                                }
                             }
                         } else {
                             nextReconnectAt = 0L
+                            reconnectDelayMs = BG_RECONNECT_MIN_MS
+                            // 前台由 Dart 的延迟计时器每 15 秒 ping 一次；进入后台后它被暂停，
+                            // 连接会在一段时间后变成“connected=true 但实际已死”的半开状态，
+                            // 不报 closed 事件，pump 永远 poll 不到新通知。这里补上后台心跳：
+                            // 超时就强制丢弃旧 handle 重新握手，而不是只检查 connected 标志。
+                            if (now >= nextPingAt) {
+                                val ping = cp.ping(BG_PING_TIMEOUT_MS)
+                                val afterPing = SystemClock.elapsedRealtime()
+                                if (ping["ok"] == true) {
+                                    pingFailures = 0
+                                    nextPingAt = afterPing + BG_PING_INTERVAL_MS
+                                } else {
+                                    pingFailures++
+                                    if (pingFailures < BG_PING_MAX_MISSES) {
+                                        // 单次超时可能只是被控端忙（例如正在翻短信历史）或网络瞬时抖动。
+                                        // 再给一次机会，不立刻拆掉可能仍然健康的连接。
+                                        nextPingAt = afterPing + BG_PING_RETRY_MS
+                                        Log.w(TAG, "background heartbeat missed (${pingFailures}/${BG_PING_MAX_MISSES}) code=${ping["code"]}")
+                                    } else {
+                                        Log.w(TAG, "background heartbeat failed code=${ping["code"]}; forcing reconnect")
+                                        val reconnected = cp.reconnectSaved(force = true)["ok"] == true
+                                        pingFailures = 0
+                                        if (reconnected) {
+                                            reconnectDelayMs = BG_RECONNECT_MIN_MS
+                                            nextReconnectAt = 0L
+                                            nextPingAt = SystemClock.elapsedRealtime() + BG_PING_INTERVAL_MS
+                                        } else {
+                                            nextReconnectAt = SystemClock.elapsedRealtime() + reconnectDelayMs
+                                            reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(BG_RECONNECT_MAX_MS)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } catch (error: Throwable) {
                         Log.w(TAG, "background event pump error: ${error.javaClass.simpleName}: ${error.message}")
+                        nextReconnectAt = 0L
                     }
                     try {
-                        Thread.sleep(700)
+                        Thread.sleep(BG_POLL_INTERVAL_MS)
                     } catch (_: InterruptedException) {
                         break
                     }
@@ -207,6 +269,31 @@ class ControllerForegroundService : Service() {
             pumpRunning = false
             pumpThread?.interrupt()
             pumpThread = null
+            releasePumpWakeLock()
+        }
+
+        @Volatile
+        private var pumpWakeLock: PowerManager.WakeLock? = null
+
+        private fun acquirePumpWakeLock(context: Context) {
+            try {
+                if (pumpWakeLock == null) {
+                    pumpWakeLock = context.getSystemService(PowerManager::class.java)
+                        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TailPhone:controller-bg")
+                    pumpWakeLock?.setReferenceCounted(false)
+                }
+                if (pumpWakeLock?.isHeld == false) pumpWakeLock?.acquire()
+            } catch (error: Throwable) {
+                Log.w(TAG, "background wake lock unavailable: ${error.message}")
+            }
+        }
+
+        private fun releasePumpWakeLock() {
+            try {
+                if (pumpWakeLock?.isHeld == true) pumpWakeLock?.release()
+            } catch (_: Throwable) {
+            }
+            pumpWakeLock = null
         }
 
         private fun handleBackgroundEvent(context: Context, raw: String) {
@@ -234,12 +321,27 @@ class ControllerForegroundService : Service() {
                             "ringing" -> {
                                 val number = args.optString("peer").ifEmpty { args.optString("number") }
                                 runCatching {
-                                    CallNotificationManager.notifyCall(context, hostId, callId, "ring", null, number)
+                                    CallNotificationManager.notifyCall(
+                                        context,
+                                        hostId,
+                                        callId,
+                                        "ring",
+                                        sessionId = null,
+                                        number = number,
+                                        test = callId.startsWith("test-"),
+                                    )
                                 }.onFailure { Log.w(TAG, "background call ring failed: ${it.javaClass.simpleName}") }
                             }
                             "ended" -> {
                                 runCatching {
-                                    CallNotificationManager.notifyCall(context, hostId, callId, "stop")
+                                    CallNotificationManager.notifyCall(
+                                        context,
+                                        hostId,
+                                        callId,
+                                        "stop",
+                                        missed = !callId.startsWith("test-call-"),
+                                        test = callId.startsWith("test-"),
+                                    )
                                 }.onFailure { Log.w(TAG, "background call stop failed: ${it.javaClass.simpleName}") }
                             }
                         }

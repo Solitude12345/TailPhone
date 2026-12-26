@@ -109,6 +109,12 @@
             android:process="app.tailphone.direct"
             android:exported="false" />
 
+        <!-- 仅接收本应用通知的删除回调：用户划掉历史通知后同步删除持久化记录 -->
+        <receiver
+            android:name=".notify.NotificationDismissReceiver"
+            android:process="app.tailphone.direct"
+            android:exported="false" />
+
         <!-- 同 UID / shell(uid 2000) 的受控 Binder 交接点；权限 + 运行时 UID/角色/代次三重校验 -->
         <provider
             android:name=".host.BridgeProvider"

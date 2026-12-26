@@ -63,6 +63,34 @@ object CallNotificationIdentity {
         return value and 0x7FFFFFFF
     }
 
+    // ----------------------------------------------------------- 未接来电历史提醒
+
+    fun missedHash(hostId: String, callId: String): String =
+        sha256Hex("missed\u0000$hostId\u0000$callId")
+
+    fun missedTag(hostId: String, callId: String): String = "tailphone.missed." + missedHash(hostId, callId)
+
+    fun missedNotificationId(hostId: String, callId: String): Int {
+        val bytes = sha256("missed\u0000$hostId\u0000$callId")
+        val value = ((bytes[0].toInt() and 0xFF).toLong() shl 24) or
+            ((bytes[1].toInt() and 0xFF).toLong() shl 16) or
+            ((bytes[2].toInt() and 0xFF).toLong() shl 8) or
+            (bytes[3].toInt() and 0xFF).toLong()
+        // 避开前台服务通知 ID（1001/1002）与短信/来电通知的 ID 区段。
+        return 60000 + (value % 800_000_000L).toInt()
+    }
+
+    fun missedDataUri(hostId: String, callId: String): String = "tailphone://missed/" + missedHash(hostId, callId)
+
+    fun missedRequestCode(hostId: String, callId: String, tag: String = "missed"): Int {
+        val bytes = sha256("$tag\u0000$hostId\u0000$callId")
+        val value = ((bytes[0].toInt() and 0x7F) shl 24) or
+            ((bytes[1].toInt() and 0xFF) shl 16) or
+            ((bytes[2].toInt() and 0xFF) shl 8) or
+            (bytes[3].toInt() and 0xFF)
+        return value and 0x7FFFFFFF
+    }
+
     fun dataUri(hostId: String, callId: String, action: String, sessionId: String? = null): String {
         val base = "tailphone://call/${enc(hostId)}/${enc(callId)}/${enc(action)}"
         return if (sessionId == null) base else "$base?s=${enc(sessionId)}"

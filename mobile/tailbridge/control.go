@@ -2639,13 +2639,24 @@ func (c *ControlClient) Close() error {
 	c.mu.Lock()
 	already := c.closed
 	c.mu.Unlock()
-	if !already {
-		_ = c.ws.Close(websocket.StatusNormalClosure, "client closing")
-	}
 	if c.cancel != nil {
 		c.cancel()
 	}
 	if !already {
+		// ws.Close does a graceful close handshake and may block indefinitely on a
+		// half-open socket (the exact state after a ping timeout). Bound it and fall
+		// back to CloseNow: a forced reconnect must never hang while closing the old
+		// control connection, or it would stall the controller's background pump.
+		closed := make(chan struct{})
+		go func() {
+			_ = c.ws.Close(websocket.StatusNormalClosure, "client closing")
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(500 * time.Millisecond):
+			_ = c.ws.CloseNow()
+		}
 		select {
 		case <-c.readDone:
 		case <-time.After(2 * time.Second):

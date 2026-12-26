@@ -183,7 +183,7 @@ extension PermissionScopeX on PermissionScope {
       case PermissionScope.callAudio:
         return '通话语音';
       case PermissionScope.callControl:
-        return '接听与挂断';
+        return '拨打电话与接听挂断';
       case PermissionScope.callLog:
         return '通话记录';
       case PermissionScope.profileSwitch:
@@ -208,7 +208,7 @@ extension PermissionScopeX on PermissionScope {
       case PermissionScope.callAudio:
         return '通过加密 WebRTC 传输双向语音';
       case PermissionScope.callControl:
-        return '接听、拒接与结束通话';
+        return '发起、接听、拒接与结束通话';
       case PermissionScope.callLog:
         return '读取被控端的系统通话记录';
       case PermissionScope.profileSwitch:
@@ -392,7 +392,7 @@ class TailPhoneDevice {
     required this.authorized,
     this.enabled = true,
     this.eventSeq = 0,
-    this.appVersion = '0.2.0',
+    this.appVersion = '0.3.0',
     this.lastSyncCursor,
     this.temperatureC = 34.0,
     this.storageTotalBytes = 0,
@@ -527,7 +527,7 @@ class TailPhoneDevice {
         authorized: (j['authorized'] as bool?) ?? false,
         enabled: (j['enabled'] as bool?) ?? true,
         eventSeq: (j['eventSeq'] as num?)?.toInt() ?? 0,
-        appVersion: (j['appVersion'] as String?) ?? '0.2.0',
+        appVersion: (j['appVersion'] as String?) ?? '0.3.0',
         lastSyncCursor: j['lastSyncCursor'] as String?,
         temperatureC: (j['temperatureC'] as num?)?.toDouble() ?? 34.0,
         storageTotalBytes: (j['storageTotalBytes'] as num?)?.toInt() ?? 0,

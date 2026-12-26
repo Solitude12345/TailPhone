@@ -1,11 +1,15 @@
 package app.tailphone.direct.notify
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.util.Log
 import app.tailphone.direct.MainActivity
 import app.tailphone.direct.R
 import app.tailphone.direct.core.ErrorCodes
@@ -30,6 +34,8 @@ data class IncomingCallRecord(
     val sessionId: String? = null,
     var answerDispatched: Boolean = false,
     val displayNumber: String = "未知号码",
+    /** 被控端设置页「测试通知」触发的合成来电：通知不带接听/挂断动作，避免误触真实电话命令。 */
+    val isTest: Boolean = false,
 )
 
 /**
@@ -66,6 +72,7 @@ object CallNotificationManager {
     private val WHITESPACE = Regex("\\s+")
 
     private val calls = LinkedHashMap<String, IncomingCallRecord>()
+    private const val TAG = "TailPhoneCallNotify"
 
     /** 一次性 answer grant（防绕过核心）：签发/消费/失效语义见 [AnswerGrantStore]。 */
     private val answerGrants = AnswerGrantStore()
@@ -79,6 +86,8 @@ object CallNotificationManager {
         action: String,
         sessionId: String? = null,
         number: String? = null,
+        missed: Boolean = false,
+        test: Boolean = false,
     ): Map<String, Any?> {
         val app = context.applicationContext
         if (!CallNotificationIdentity.ID_PATTERN.matches(hostId) || !CallNotificationIdentity.ID_PATTERN.matches(callId)) {
@@ -115,6 +124,17 @@ object CallNotificationManager {
             revokeAnswerGrants(hostId, callId)
             NativeCallActionBus.discardPendingAnswers(hostId, callId)
             nm?.cancel(tag, id)
+            // 未被接听/拒接的来电结束后保留一条「未接来电」历史提醒。
+            // 是否未接由 Dart 侧判断（它能看到完整的 activeCall 状态）；已从通知接听
+            // （answerDispatched=true）或显式拒接时传 missed=false，不会误报。
+            val createMissed = missed && removed != null && removed.answerDispatched != true
+            if (createMissed) {
+                try {
+                    postMissedCall(app, hostId, callId, System.currentTimeMillis(), restore = false)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "missed call notify failed: ${error.javaClass.simpleName}")
+                }
+            }
             if (removed != null) broadcastChanged(app)
             return linkedMapOf(
                 "ok" to true,
@@ -127,6 +147,7 @@ object CallNotificationManager {
                 "removed" to (removed != null),
                 "activeCallCount" to calls.size,
                 "notificationsEnabled" to enabled,
+                "missedNotified" to createMissed,
             )
         }
 
@@ -160,6 +181,7 @@ object CallNotificationManager {
             sessionId = sessionId,
             answerDispatched = base?.answerDispatched ?: false,
             displayNumber = displayNumber,
+            isTest = base?.isTest ?: test,
         )
         calls[key] = record
         val notification = buildCallNotification(app, record)
@@ -266,6 +288,170 @@ object CallNotificationManager {
     }
 
     /**
+     * 未接来电历史提醒：通用文案、不含号码、不带任何接听/挂断动作。
+     * 与正在响铃的来电通知使用不同的 tag/id，因此响铃通知撤下后它仍会留在通知栏；
+     * 进程重启时由 [NotificationHistoryStore.restoreClientHistory] 静默恢复。
+     */
+    @Synchronized
+    @JvmOverloads
+    fun postMissedCall(
+        context: Context,
+        hostId: String,
+        callId: String,
+        postedAt: Long = System.currentTimeMillis(),
+        restore: Boolean = false,
+    ): Map<String, Any?> {
+        val app = context.applicationContext
+        if (!CallNotificationIdentity.ID_PATTERN.matches(hostId) ||
+            !CallNotificationIdentity.ID_PATTERN.matches(callId)
+        ) {
+            throw TailPhoneException(
+                ErrorCodes.INVALID_ARGUMENTS,
+                "hostId/callId 只允许 1–64 位字母、数字与 _ . : -",
+            )
+        }
+        val roles = RoleManager.get(app)
+        roles.ensureInitialized()
+        if (roles.roleOrNull() != Role.CLIENT) {
+            throw TailPhoneException(
+                if (roles.roleOrNull() == null) ErrorCodes.ROLE_REQUIRED else ErrorCodes.ROLE_FORBIDDEN,
+                "仅主控角色可展示未接来电提醒；被控/未托管角色一律拒绝",
+            )
+        }
+        if (!roles.acceptsRole(Role.CLIENT)) {
+            throw TailPhoneException(ErrorCodes.ROLE_SWITCHING, "角色正在切换或恢复，拒绝登记未接来电提醒")
+        }
+        NotificationChannels.ensure(app)
+        val nm = app.getSystemService(NotificationManager::class.java)
+        val postGranted = if (Build.VERSION.SDK_INT < 33) {
+            true
+        } else {
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        val enabled = notificationsEnabled(app) && postGranted
+        val tag = CallNotificationIdentity.missedTag(hostId, callId)
+        val id = CallNotificationIdentity.missedNotificationId(hostId, callId)
+        if (!enabled) {
+            Log.w(TAG, "missed-call notification skipped: postGranted=$postGranted")
+            return linkedMapOf(
+                "ok" to false,
+                "code" to if (!postGranted) "notification_denied" else "notifications_disabled",
+                "tag" to tag,
+                "notificationId" to id,
+                "channel" to NotificationChannels.CHANNEL_MISSED_CALL,
+                "notificationsEnabled" to enabled,
+                "restored" to restore,
+            )
+        }
+        val whenMs = postedAt.coerceAtLeast(1L)
+        val title = "TailPhone 未接来电"
+        val text = "点击查看"
+        val contentIntent = NotificationChannels.launcherPendingIntent(
+            context = app,
+            data = CallNotificationIdentity.missedDataUri(hostId, callId),
+            requestCode = CallNotificationIdentity.missedRequestCode(hostId, callId, "missed-open"),
+        )
+        val deleteIntent = NotificationDismissReceiver.pendingIntent(
+            context = app,
+            kind = NotificationHistoryStore.KIND_MISSED_CALL,
+            hostId = hostId,
+            eventId = callId,
+            requestCode = CallNotificationIdentity.missedRequestCode(hostId, callId, "missed-dismiss"),
+            dataUri = "tailphone://dismiss/" + CallNotificationIdentity.missedHash(hostId, callId),
+        )
+        // 新未接来电走 HIGH + 默认通知音；进程重启恢复的历史提醒走 LOW 静音历史渠道，
+        // 避免每次启动都把旧未接来电重新响一遍。
+        val channel = if (restore) NotificationChannels.CHANNEL_HISTORY else NotificationChannels.CHANNEL_MISSED_CALL
+        val publicVersion = Notification.Builder(app, channel)
+            .setSmallIcon(R.drawable.ic_phone)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setShowWhen(true)
+            .setWhen(whenMs)
+            .build()
+        val builder = Notification.Builder(app, channel)
+            .setSmallIcon(R.drawable.ic_phone)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(Notification.CATEGORY_CALL)
+            // 与短信一致：给国产 ROM 一个明确的 HIGH priority 提示（渠道 importance 仍是权威）。
+            .setPriority(if (restore) Notification.PRIORITY_LOW else Notification.PRIORITY_HIGH)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            .setOngoing(false)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(true)
+            .setWhen(whenMs)
+            .setContentIntent(contentIntent)
+            .setDeleteIntent(deleteIntent)
+        if (restore) {
+            // 平台 Notification.Builder 没有 setSilent：显式覆盖为无声音/无振动。
+            builder.setSound(null, null)
+            builder.setVibrate(null)
+            builder.setSubText("历史提醒")
+        }
+        try {
+            nm?.notify(tag, id, builder.build())
+        } catch (error: SecurityException) {
+            throw TailPhoneException(
+                "notification_denied",
+                "系统拒绝发送未接来电提醒：${error.message ?: "SecurityException"}",
+            )
+        }
+        NotificationHistoryStore.record(
+            app,
+            NotificationHistoryStore.KIND_MISSED_CALL,
+            hostId,
+            callId,
+            whenMs,
+        )
+        Log.i(TAG, "missed-call notification posted restore=$restore")
+        return linkedMapOf(
+            "ok" to true,
+            "tag" to tag,
+            "notificationId" to id,
+            "channel" to channel,
+            "notificationsEnabled" to enabled,
+            "restored" to restore,
+        )
+    }
+
+    @JvmOverloads
+    fun restoreMissedCall(context: Context, hostId: String, callId: String, postedAt: Long) {
+        postMissedCall(context, hostId, callId, postedAt, restore = true)
+    }
+
+    /**
+     * 进程刚启动时内存里的来电表必为空，旧的响铃通知上残留的「接听/挂断」动作
+     * 已经无法通过代次/会话校验（会 fail-closed 拒绝）。这里只撤掉残留的响铃通知，
+     * 不动短信与未接来电历史提醒。新的来电信令到来后会重新登记。
+     */
+    @Synchronized
+    fun cancelStaleRinging(context: Context) {
+        val app = context.applicationContext
+        calls.clear()
+        answerGrants.clear()
+        NativeCallActionBus.clearPendingAnswers()
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return
+        try {
+            for (active in nm.activeNotifications) {
+                val channel = active.notification.channelId
+                if (channel == NotificationChannels.CHANNEL_INCOMING_CALL ||
+                    channel == NotificationChannels.CHANNEL_INCOMING_CALL_QUIET
+                ) {
+                    nm.cancel(active.tag, active.id)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        broadcastChanged(app)
+    }
+
+    /**
      * 一次性 answer grant（进程内，10s TTL，绑定 hostId/callId/sessionId）。
      * 必须由 [handleAction] 在校验 ANSWER 通过后生成；MainActivity 只认 grant，不信任外部 Intent 自报的 action。
      */
@@ -321,6 +507,7 @@ object CallNotificationManager {
         calls.clear()
         answerGrants.clear()
         NativeCallActionBus.clearPendingAnswers()
+        NotificationHistoryStore.clear(app)
         val cancelled = cancelNonForegroundInternal(app)
         broadcastChanged(app)
         return cancelled
@@ -333,6 +520,7 @@ object CallNotificationManager {
         calls.clear()
         answerGrants.clear()
         NativeCallActionBus.clearPendingAnswers()
+        NotificationHistoryStore.clear(app)
         try {
             app.getSystemService(NotificationManager::class.java)?.cancelAll()
         } catch (_: Throwable) {
@@ -444,8 +632,10 @@ object CallNotificationManager {
         // PRIVATE 才是我们要的取舍：横幅与动作在锁屏可见，但内容为空（号码只在应用内 UI）。
         // 安全锁屏只渲染 publicVersion，非安全锁屏渲染本体，两者都只有通用文案。
         // 不设置 fullScreenIntent（由产品决定只用 HIGH 渠道 heads-up；避免任何免验证入口）。
-        val title = "TailPhone 来电"
-        val text = "点击接听或拒绝"
+        // 测试来电使用同一渠道/同一响铃行为，但明确标为「测试」，且不带任何接听/挂断动作，
+        // 避免把合成事件误当成真实来电去下发 answer_call / hangup。
+        val title = if (record.isTest) "TailPhone 测试来电" else "TailPhone 来电"
+        val text = if (record.isTest) "测试通知 · 点击查看" else "点击接听或拒绝"
         val publicVersion = Notification.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_phone)
             .setContentTitle(title)
@@ -454,11 +644,12 @@ object CallNotificationManager {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setShowWhen(false)
             .build()
-        return Notification.Builder(app, channel)
+        val builder = Notification.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_phone)
             .setContentTitle(title)
             .setContentText(text)
             .setCategory(Notification.CATEGORY_CALL)
+            .setPriority(Notification.PRIORITY_HIGH)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
@@ -467,10 +658,12 @@ object CallNotificationManager {
             .setShowWhen(false)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentIntent)
+        if (!record.isTest) {
             // 动作按钮保留（接听/拒绝本身不带号码），锁屏仍可操作。
-            .addAction(Notification.Action.Builder(null, "接听", answerPending).build())
-            .addAction(Notification.Action.Builder(null, "挂断", declinePending).build())
-            .build()
+            builder.addAction(Notification.Action.Builder(null, "接听", answerPending).build())
+            builder.addAction(Notification.Action.Builder(null, "挂断", declinePending).build())
+        }
+        return builder.build()
     }
 
     private const val MAX_RAW_CALLER_LENGTH = 256

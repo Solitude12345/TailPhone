@@ -332,9 +332,9 @@ class _RemoteControlSession implements RemoteControlSession {
     RemoteSocketFactory socketFactory = connectRemoteSocket,
     this.callbacks = const RemoteControlCallbacks(),
     this.pingInterval = const Duration(seconds: 3),
-    this.firstFrameTimeout = const Duration(seconds: 5),
+    this.firstFrameTimeout = const Duration(seconds: 12),
     this.stallAfter = const Duration(seconds: 3),
-    this.connectTimeout = const Duration(seconds: 8),
+    this.connectTimeout = const Duration(seconds: 12),
     // ignore: prefer_initializing_formals
   })  : _socketFactory = socketFactory,
         _state = RemoteControlState.idle;

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../app_providers.dart';
+import '../domain/models.dart';
 import '../shared/components.dart';
 
 class PairScanPage extends ConsumerStatefulWidget {
@@ -51,7 +52,12 @@ class _PairScanPageState extends ConsumerState<PairScanPage> {
   Future<void> _pair(String payload) async {
     if (_handling) return;
     setState(() => _handling = true);
-    final result = await ref.read(appControllerProvider).pairHost(payload.trim());
+    CommandResult result;
+    try {
+      result = await ref.read(appControllerProvider).pairHost(payload.trim());
+    } catch (_) {
+      result = const CommandResult.blocked('pair_failed', '配对失败。');
+    }
     if (!mounted) return;
     setState(() => _handling = false);
     showTpSnack(context, result.message ?? (result.ok ? '配对完成。' : '配对失败。'), error: !result.ok);
@@ -68,6 +74,23 @@ class _PairScanPageState extends ConsumerState<PairScanPage> {
           context.go('/client/devices');
         }
       }
+    } else {
+      // noDuplicates 会记住刚才识别到的码；失败后必须重启相机流，用户才能直接重试。
+      await _restartScanner();
+    }
+  }
+
+  Future<void> _restartScanner() async {
+    try {
+      await _scanner.stop();
+    } catch (_) {
+      // 相机可能已经停止。
+    }
+    if (!mounted) return;
+    try {
+      await _scanner.start();
+    } catch (_) {
+      // 保留页面，用户仍可返回后重新进入。
     }
   }
 

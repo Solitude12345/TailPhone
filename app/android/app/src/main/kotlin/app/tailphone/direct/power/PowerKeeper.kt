@@ -115,6 +115,40 @@ object PowerKeeper {
         return "app_details"
     }
 
+    /**
+     * 打开能真正解除国产 ROM 墓碑冻结的“后台行为”设置页。
+     *
+     * ColorOS / Android 17 的“耗电行为控制”默认是“智能优化后台运行”，切后台几秒后
+     * OplusHansManager 会冻结整个 uid、强制释放唤醒锁并让 netd 销毁该应用的 socket；
+     * 普通电池优化白名单在这一层并不生效。这里直接跳到该应用的耗电管理页，让用户
+     * 选择“完全允许后台行为”。找不到厂商页面时退回自启动/应用详情页。
+     */
+    fun openBackgroundSettings(context: Context): String {
+        val candidates = listOf(
+            // ColorOS / OxygenOS：按包名显示 TailPhone 的“耗电行为控制”。
+            Triple(
+                "com.oplus.battery",
+                "com.oplus.powermanager.fuelgaue.PowerControlActivity",
+                "power_control",
+            ),
+            Triple(
+                "com.coloros.battery",
+                "com.oplus.powermanager.fuelgaue.PowerControlActivity",
+                "power_control",
+            ),
+        )
+        for ((pkg, cls, opened) in candidates) {
+            val intent = Intent().apply {
+                component = ComponentName(pkg, cls)
+                putExtra("packageName", context.packageName)
+                putExtra("pkgName", context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startSafely(context, intent)) return opened
+        }
+        return openAutoStartSettings(context)
+    }
+
     /** 系统版本与 ROM 说明，供诊断页展示（不臆造已生效）。 */
     fun describe(context: Context): Map<String, Any?> = linkedMapOf(
         "manufacturer" to Build.MANUFACTURER,

@@ -83,18 +83,22 @@ object RootActivationChannel {
     )
 
     /**
-     * 与 ADB 通道 `Activation.startCommand` 对齐：Doze 白名单 + 后台运行许可 + 拉起 PrivilegeAnchor +
- * 启动 HostInstrumentation。注意**不要**加 `--no-restart`：Android 12 上加了它 AMS 会忽略
-     * AndroidManifest 里的 `android:targetProcesses`，把 instrumentation 塞进主进程，特权桥一失败就
-     * 连带打挂正在运行的 App。
+     * 与 ADB 通道对齐：Doze 白名单 + 后台运行许可 + 拉起 PrivilegeAnchor + 启动 HostInstrumentation。
+     *
+     * 不能使用 `--no-restart`：Android 12 / MIUI 会忽略 Manifest 的 targetProcesses，
+     * 把 instrumentation 放进主 UI 进程，失败时直接杀死 App。因此使用普通的
+     * `am instrument -w` 让它落到 :privileged，随后由 root 脚本自动重新拉起 MainActivity，
+     * 避免“点 root 激活后应用直接退出”的体验。
      */
     internal fun activationScript(packageName: String): String = buildString {
         append("pm grant ").append(packageName).append(" android.permission.POST_NOTIFICATIONS 2>/dev/null; ")
         append("dumpsys deviceidle whitelist +").append(packageName).append(" >/dev/null 2>&1; ")
         append("appops set ").append(packageName).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; ")
         append("am startservice -n ").append(packageName).append("/.PrivilegeAnchor >/dev/null 2>&1; ")
-        append("nohup am instrument -w ").append(packageName)
-        append("/.HostInstrumentation </dev/null >>/data/local/tmp/tailphone-host.log 2>&1 &")
+        append("(nohup am instrument -w ").append(packageName)
+        append("/.HostInstrumentation </dev/null >>/data/local/tmp/tailphone-host.log 2>&1 &); ")
+        append("sleep 2; ")
+        append("am start -n ").append(packageName).append("/.MainActivity >/dev/null 2>&1")
     }
 
     private class SuResult(val exitCode: Int, val output: String)

@@ -1124,6 +1124,19 @@ String relativeTime(DateTime time, {DateTime? now}) {
   return tr('{0} 月 {1} 日', [time.month, time.day]);
 }
 
+/// 主控端「最后同步」文案：
+/// 60 秒内精确到秒（1秒前 / 30秒前），1 小时内精确到分钟（5分钟前），
+/// 更久沿用 [relativeTime] 的时钟 / 昨天 / 日期文案。
+/// 与 [relativeTime] 的「刚刚」不同：同步状态必须能看出最后一次同步是否真的还在刷新。
+String syncRelativeTime(DateTime time, {DateTime? now}) {
+  final current = now ?? DateTime.now();
+  final diff = current.difference(time);
+  if (diff.isNegative || diff.inSeconds < 1) return tr('{0}秒前', [1]);
+  if (diff.inSeconds < 60) return tr('{0}秒前', [diff.inSeconds]);
+  if (diff.inMinutes < 60) return tr('{0}分钟前', [diff.inMinutes]);
+  return relativeTime(time, now: current);
+}
+
 /// 日期分组标题。返回前先走 [tr]，保证英文界面不会残留中文。
 String formatDayLabel(DateTime time, {DateTime? now}) {
   final current = now ?? DateTime.now();

@@ -22,6 +22,7 @@ layer and a Go `tsnet` bridge shipped as a gomobile AAR.
 | Calls | Place and answer calls, hang up, live call state, and a call log sourced from the Host's system call log (requires the `call.log` permission; falls back to in-session records). |
 | Voice | Encrypted voice for remote calls: WebRTC with PCMU over a TURN server hosted on the Host's own Tailnet address, DTLS-SRTP. The Controller is pinned to relay-only ICE, so media always traverses that relay; the Host itself is the relay and therefore does not pin itself. |
 | Privacy | Biometric app lock (cold start, background > 60 s, screen-off; answering from a notification while the device is still locked does **not** release the lock) and content-free notifications: banners never carry message bodies, numbers or verification codes (including incoming-call banners). |
+| Notifications | The Controller posts private system notifications for new SMS, incoming calls and missed calls. Notification history survives process restarts and app updates; SMS missed while offline or while the process was dead are backfilled after reconnecting. The Host's **Settings → Test notifications** can fire SMS, ringing call, concurrent (silent) call, missed-call and end-test-call events on demand to verify delivery. |
 | Remote control | H.264 screen mirroring via MediaCodec rendered to a native `SurfaceView` (hardware encoder preferred, automatic fallback to a software encoder with the active codec visible in the session status), plus touch, drag, back/home/recents and ASCII text input. |
 | Localization | Simplified Chinese and English UI. |
 | App updates | **Settings → Software update** queries this repository's GitHub Releases, matches the package to the current build type (production / preview) and CPU architecture, downloads it, verifies size/digest and guides you through the Android installer. Settings also includes a Help page and an About page. |
@@ -190,6 +191,21 @@ config** with minification and resource shrinking disabled
 (`app/android/app/build.gradle.kts`). Such a build is for local/internal
 verification only and **must not be distributed**. Replace the signing config
 with a real release keystore before any public release.
+
+### Controller background notifications
+
+In the background the Controller runs only the native event pump and a lightweight
+heartbeat every 15 seconds. It holds no high-performance Wi-Fi lock, plays no silent
+audio, and does not poll device status or SMS history, keeping extra traffic and
+battery use minimal.
+
+On ColorOS / Android 17, however, `OplusHansManager` freezes the whole app about five
+seconds after it leaves the foreground, force-releases its wake locks, and tears down
+its sockets; a foreground service and the ordinary battery-optimization whitelist do
+not stop it, so notifications stop arriving. Open TailPhone's **Settings → Background
+survival → Background behavior**, then choose **Allow all background behavior** under
+the system's battery management. On other vendors this is the equivalent of “Allow
+background running / Unrestricted”.
 
 ## Usage
 

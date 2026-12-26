@@ -743,7 +743,8 @@ class _AuthorizedDeviceCard extends StatelessWidget {
             spacing: 7,
             runSpacing: 7,
             children: [
-              for (final permission in PermissionScope.values)
+              // dial 与 callControl 在协议层同为 call.control，只展示一个合并开关。
+              for (final permission in PermissionScope.values.where((p) => p != PermissionScope.dial))
                 _PermissionToggle(
                   permission: permission,
                   enabled: device.permissions.contains(permission),

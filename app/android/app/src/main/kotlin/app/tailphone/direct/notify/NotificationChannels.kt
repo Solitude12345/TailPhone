@@ -16,11 +16,16 @@ import app.tailphone.direct.tailnet.TailnetState
 
 /** 通知渠道、前台服务通知 ID/tag 与通知文案。所有渠道创建都是幂等的。 */
 object NotificationChannels {
-    const val CHANNEL_CONTROLLER = "tailphone_controller"
+    const val CHANNEL_CONTROLLER = "tailphone_controller_v2"
+    private const val CHANNEL_CONTROLLER_LEGACY = "tailphone_controller"
     const val CHANNEL_HOST = "tailphone_host"
     const val CHANNEL_INCOMING_CALL = "tailphone_incoming_call_v2"
     const val CHANNEL_INCOMING_CALL_QUIET = "tailphone_incoming_call_quiet_v2"
     const val CHANNEL_SMS_PRIVATE = "tailphone_messages_private_v1"
+    const val CHANNEL_MISSED_CALL = "tailphone_missed_call_v2"
+    private const val CHANNEL_MISSED_CALL_LEGACY = "tailphone_missed_call_v1"
+    /** 进程重启/应用升级后恢复出来「历史提醒」专用：低优先级、静音、不横幅。 */
+    const val CHANNEL_HISTORY = "tailphone_history_v1"
 
     const val FGS_ID_CONTROLLER = 1001
     const val FGS_ID_HOST = 1002
@@ -33,14 +38,21 @@ object NotificationChannels {
     private const val CHANNEL_INCOMING_CALL_NAME = "远程来电提醒"
     private const val CHANNEL_INCOMING_CALL_QUIET_NAME = "远程来电（并发静音提示）"
     private const val CHANNEL_SMS_PRIVATE_NAME = "私密短信提醒"
+    private const val CHANNEL_MISSED_CALL_NAME = "未接来电提醒"
+    private const val CHANNEL_HISTORY_NAME = "历史提醒"
 
     fun ensure(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
 
+        // 旧版 LOW 渠道在部分 ColorOS 上会被判定为“非可感知前台服务”并在后台被杀；
+        // 新渠道使用 HIGH 但静音、无振动，保证常驻可见的同时不打扰用户。
+        nm.deleteNotificationChannel(CHANNEL_CONTROLLER_LEGACY)
         val controller = NotificationChannel(
-            CHANNEL_CONTROLLER, CHANNEL_CONTROLLER_NAME, NotificationManager.IMPORTANCE_LOW,
+            CHANNEL_CONTROLLER, CHANNEL_CONTROLLER_NAME, NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "主控角色保活通知，显示 Tailnet 连接状态；不申请电话权限。"
+            description = "主控角色保活通知，显示连接状态；常驻可见、静音无振动。"
+            setSound(null, null)
+            enableVibration(false)
             setShowBadge(false)
             // PRIVATE（而不是 SECRET）：SECRET 会让安全锁屏**完全不展示**这条通知，
             // 连「TailPhone 运行中」都看不到；这里只需要「横幅可见、内容为空」。
@@ -109,6 +121,42 @@ object NotificationChannels {
             )
         }
         nm.createNotificationChannel(smsPrivate)
+
+        // 未接来电提醒（新到达的）：通用文案、不带号码/正文，也不提供任何接听动作。
+        // 使用新的 v2 渠道 ID：v1 曾被创建为静默渠道，渠道创建后音效无法由 App 修改；
+        // v2 是 HIGH + 默认通知音 + 振动，保证新未接来电有横幅和提示音。
+        nm.deleteNotificationChannel(CHANNEL_MISSED_CALL_LEGACY)
+        val missedCall = NotificationChannel(
+            CHANNEL_MISSED_CALL, CHANNEL_MISSED_CALL_NAME, NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "有未接来电时提醒；不显示号码，只显示通用文案，可随时清除。"
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 120, 180, 120)
+            setShowBadge(true)
+            setSound(
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+        }
+        nm.createNotificationChannel(missedCall)
+
+        // 历史提醒：主控进程重启/应用升级后重新放回通知栏的旧提醒。
+        // 它们不是新事件，必须保持静默、不横幅，否则每次启动都会“重播”旧通知。
+        // LOW 渠道本身不会 heads-up，也没有声音/振动；原新短信/未接来电的隐私文案保持不变。
+        val history = NotificationChannel(
+            CHANNEL_HISTORY, CHANNEL_HISTORY_NAME, NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "进程重启后恢复的历史提醒；静默、不横幅，可随时清除。"
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(history)
     }
 
     fun tailnetSummary(state: TailnetState): String = when (state) {

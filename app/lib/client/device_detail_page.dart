@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -345,7 +347,7 @@ class DeviceDetailPage extends ConsumerWidget {
                                     ),
                                     _Stat(
                                       icon: Icons.sync_rounded,
-                                      value: online ? '实时' : relativeTime(device.lastSeen),
+                                      valueWidget: _SyncAgeText(time: device.lastSeen),
                                       label: online ? '同步状态' : '上次同步',
                                     ),
                                   ],
@@ -541,10 +543,12 @@ class DeviceDetailPage extends ConsumerWidget {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat({required this.icon, required this.value, required this.label});
+  const _Stat({required this.icon, this.value, this.valueWidget, required this.label})
+      : assert(value != null || valueWidget != null);
 
   final IconData icon;
-  final String value;
+  final String? value;
+  final Widget? valueWidget;
   final String label;
 
   @override
@@ -555,11 +559,49 @@ class _Stat extends StatelessWidget {
         children: [
           Icon(icon, size: 18, color: c.primary),
           const SizedBox(height: 5),
-          TpText(value, textAlign: TextAlign.center, style: context.texts.labelLarge?.copyWith(fontSize: 13.5)),
+          valueWidget ??
+              TpText(value!, textAlign: TextAlign.center, style: context.texts.labelLarge?.copyWith(fontSize: 13.5)),
           const SizedBox(height: 2),
           TpText(label, textAlign: TextAlign.center, style: context.texts.bodySmall?.copyWith(color: c.inkMuted, fontSize: 11.5)),
         ],
       ),
+    );
+  }
+}
+
+/// 每秒刷新一次「x秒前 / x分钟前」，让「最后同步时间」保持实时递增。
+class _SyncAgeText extends StatefulWidget {
+  const _SyncAgeText({required this.time});
+
+  final DateTime time;
+
+  @override
+  State<_SyncAgeText> createState() => _SyncAgeTextState();
+}
+
+class _SyncAgeTextState extends State<_SyncAgeText> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TpText(
+      syncRelativeTime(widget.time),
+      textAlign: TextAlign.center,
+      style: context.texts.labelLarge?.copyWith(fontSize: 13.5),
     );
   }
 }

@@ -61,8 +61,10 @@ const (
 	screenCodecJPEG = 1
 	// screenMaxFps is the advertised capture rate of the MVP.
 	screenMaxFps = 4
-	// screenWriteTimeout bounds a single WebSocket write.
-	screenWriteTimeout = 2 * time.Second
+	// screenWriteTimeout bounds a single WebSocket write. Tailnet paths through
+	// system VPNs / DERP can have multi-second RTT and jitter; a 2s deadline
+	// turned ordinary packet loss into a full remote-screen disconnect.
+	screenWriteTimeout = 15 * time.Second
 
 	// screenMaxUpstreamBytes bounds one controller -> host text message.
 	screenMaxUpstreamBytes = 16 * 1024
@@ -75,7 +77,7 @@ const (
 
 	// screenIdleTimeout closes a session with no upstream traffic and no
 	// published frame.
-	screenIdleTimeout = 45 * time.Second
+	screenIdleTimeout = 120 * time.Second
 	// screenIdleCheckInterval is how often the idle deadline is evaluated.
 	screenIdleCheckInterval = time.Second
 )

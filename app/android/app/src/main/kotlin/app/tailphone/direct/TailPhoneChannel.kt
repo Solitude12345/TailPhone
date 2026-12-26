@@ -26,6 +26,7 @@ import app.tailphone.direct.power.PowerKeeper
 import app.tailphone.direct.privilege.RootActivationChannel
 import app.tailphone.direct.privilege.ShizukuPrivilege
 import app.tailphone.direct.role.RoleManager
+import app.tailphone.direct.role.ActivationState
 import app.tailphone.direct.service.ControllerForegroundService
 import app.tailphone.direct.service.HostService
 import app.tailphone.direct.tailnet.ClientControlPlane
@@ -442,28 +443,34 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
      * 需要真实探测时由 Dart 侧显式调用 `probeRoot`。
      */
     private fun privilegeChannels(): List<Map<String, Any?>> {
-        val publicCaps = TelephonyBridgeController.publicApiCapabilities(app)
         val shizukuAvailable = ShizukuPrivilege.isAvailable(app)
+        val activation = RoleManager.get(app).activationState()
+        val privileged = activation == ActivationState.ACTIVE
+        val prefs = app.getSharedPreferences("tailphone_host_autostart", 0)
+        val rootAuto = prefs.getBoolean("rootAutoHost", false)
+        val savedChannel = prefs.getString("activationChannel", "").orEmpty()
+        val publicActive = activation == ActivationState.PUBLIC_API
+        val rootAvailable = RootActivationChannel.knownAvailable ?: if (rootAuto) true else null
         return listOf(
             linkedMapOf(
                 "id" to "public-api",
                 "label" to "公开 API 模式",
                 "available" to true,
-                "active" to publicCaps.isNotEmpty(),
+                "active" to publicActive,
                 "detail" to "无需任何额外授权：短信收发、拨号、接听挂断、通话记录；没有通话语音与切卡。",
             ),
             linkedMapOf(
                 "id" to "adb",
                 "label" to "ADB 激活",
                 "available" to true,
-                "active" to false,
+                "active" to (privileged && savedChannel == "adb"),
                 "detail" to "在电脑上执行一次命令；设备/App 重启后需要重跑。能力最全。",
             ),
             linkedMapOf(
                 "id" to "root",
                 "label" to "root 自动激活",
-                "available" to RootActivationChannel.knownAvailable,
-                "active" to false,
+                "available" to rootAvailable,
+                "active" to (privileged && savedChannel == "root"),
                 "detail" to "本机有 root 时由 App 自己激活，重启后无需电脑。能力最全。",
             ),
             linkedMapOf(
@@ -593,6 +600,12 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 (args["limit"] as? Int) ?: 32,
             )
 
+            // 设置页「测试通知」：向已连接主控广播一次真实的 Direct v3 事件
+            // （sms_received / call_state），验证从被控端到主控系统通知栏的整条链路。
+            "hostTestNotification" -> HostControlPlane.get(app).publishTestNotification(
+                Args.string(args, "kind").trim(),
+            )
+
             // ---------------------------------------------------- Client 控制面
             "clientConnect" -> ClientControlPlane.get().connect(
                 nodeHandle = Args.optionalString(args, "nodeHandle"),
@@ -645,12 +658,17 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 "granted" to PowerKeeper.requestIgnoreBatteryOptimizations(app),
             )
 
-            "openAutoStartSettings" -> linkedMapOf(
-                "ok" to true,
-                "opened" to PowerKeeper.openAutoStartSettings(app),
-            )
+                "openAutoStartSettings" -> linkedMapOf(
+                    "ok" to true,
+                    "opened" to PowerKeeper.openAutoStartSettings(app),
+                )
 
-            "setSessionKeepAlive" -> {
+                "openBackgroundSettings" -> linkedMapOf(
+                    "ok" to true,
+                    "opened" to PowerKeeper.openBackgroundSettings(app),
+                )
+
+                "setSessionKeepAlive" -> {
                 val enabled = Args.bool(args, "enabled")
                 if (enabled) {
                     PowerKeeper.acquire(app)
@@ -679,6 +697,8 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 action = Args.string(args, "action"),
                 sessionId = Args.optionalString(args, "sessionId"),
                 number = Args.optionalString(args, "number"),
+                missed = args["missed"] == true,
+                test = args["test"] == true,
             )
 
             // 隐私短信通知：只允许内部标识，绝不接收正文/号码/发件人。
@@ -687,6 +707,23 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                 hostId = Args.id(args, "hostId"),
                 smsId = Args.id(args, "smsId"),
             )
+
+            // 主控重新同步短信历史时，把离线/进程被杀期间错过的 incoming 短信按水位线补成通知。
+            "notifyIncomingSmsFromHistory" -> {
+                val items = ArrayList<Pair<String, Long>>()
+                val rawMessages = args["messages"] as? List<*>
+                rawMessages?.forEach { raw ->
+                    val row = raw as? Map<*, *> ?: return@forEach
+                    val smsId = row["smsId"] as? String ?: return@forEach
+                    val ts = (row["timestampMs"] as? Number)?.toLong() ?: 0L
+                    items.add(smsId to ts)
+                }
+                IncomingSmsNotificationManager.notifySmsHistory(
+                    app,
+                    hostId = Args.id(args, "hostId"),
+                    items = items,
+                )
+            }
 
             "cancelAllNotifications" -> {
                 val cancelled = CallNotificationManager.cancelAllNonForeground(app)
@@ -837,6 +874,13 @@ class TailPhoneChannel(context: Context, messenger: BinaryMessenger) : MethodCha
                             )
                         }
                         val ok = RootActivationChannel.activate(app.packageName)
+                        if (ok) {
+                            app.getSharedPreferences("tailphone_host_autostart", 0).edit()
+                                .putBoolean("rootAutoHost", true)
+                                .putString("activationChannel", "root")
+                                .putLong("lastRootAutoAttemptAt", System.currentTimeMillis())
+                                .apply()
+                        }
                         linkedMapOf(
                             "ok" to ok,
                             "channel" to "root",

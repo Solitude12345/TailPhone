@@ -28,6 +28,12 @@ class ClientShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(appControllerProvider);
+    if (controller.remoteFullscreen) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: navigationShell,
+      );
+    }
     final index = navigationShell.currentIndex;
     final active = controller.activeCall;
     final hasIncoming = controller.incomingCalls.isNotEmpty;

@@ -48,6 +48,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   RemoteControlSession? _session;
   TailPhoneController? _listenedController;
   Timer? _retryTimer;
+  Timer? _autoReconnectTimer;
+  int _reconnectAttempts = 0;
   Uint8List? _jpeg;
   int _frameWidth = 0;
   int _frameHeight = 0;
@@ -56,6 +58,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   bool _locked = false;
   bool _stalled = false;
   bool _ending = false;
+  bool _fullscreen = false;
   String? _error;
   String _status = '正在申请远程控制票据…';
 
@@ -130,14 +133,34 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _listenedController?.removeListener(_onControllerChanged);
+    _listenedController?.setRemoteFullscreen(false);
     _listenedController = null;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
     _ending = true;
     unawaited(_session?.stop() ?? Future<void>.value());
     _session = null;
     _releaseVideo();
+    if (_fullscreen) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+      _fullscreen = false;
+    }
     super.dispose();
+  }
+
+  Future<void> _setFullscreen(bool value) async {
+    if (_fullscreen == value) return;
+    setState(() => _fullscreen = value);
+    _listenedController?.setRemoteFullscreen(value);
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    } catch (_) {
+      // 某些平台不支持系统栏沉浸；页面内工具栏仍会隐藏，保持可用。
+    }
   }
 
   /// 释放 H.264 平台视图；幂等。断开/离开页面/重试都要走这里。
@@ -156,10 +179,14 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) return;
+    // 进入/退出沉浸式全屏时系统可能短暂派发 inactive；不能因此掐断远程画面。
+    if (state == AppLifecycleState.inactive && _fullscreen) return;
     // 只要不在前台就立即断开屏幕通道，绝不后台继续拉流。
     _ending = true;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
     final session = _session;
     _session = null;
     if (session != null) unawaited(session.stop());
@@ -237,6 +264,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         _error = _ticketMessage(result);
         _status = '连接失败';
       });
+      if (result.code == 'offline' || result.code == 'timeout') {
+        _scheduleAutoReconnect();
+      }
       return;
     }
     final host = controller.remoteControlAddressFor(widget.hostId);
@@ -312,6 +342,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         _error = error.message;
         _status = '连接失败';
       });
+      _scheduleAutoReconnect();
     }
   }
 
@@ -453,6 +484,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
 
   void _onFrame(RemoteFrame frame) {
     if (!mounted || _ending) return;
+    _reconnectAttempts = 0;
     final now = DateTime.now().millisecondsSinceEpoch;
     final minInterval = _maxFps > 0 ? (1000 ~/ _maxFps) : 200;
     if (_lastFrameAtMs != 0 && now - _lastFrameAtMs < minInterval) return;
@@ -503,9 +535,66 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     if (!mounted) return;
     final text = _closeMessage(reason, message);
     _releaseVideo();
+    if (_shouldAutoReconnect(reason, message)) {
+      setState(() {
+        _error = text;
+        _status = '已断开';
+      });
+      _scheduleAutoReconnect();
+      return;
+    }
+    _cancelAutoReconnect();
     setState(() {
       if (text != null) _error = text;
       _status = '已断开';
+    });
+  }
+
+  bool _shouldAutoReconnect(String reason, String? message) {
+    if (_ending || !mounted) return false;
+    switch (reason) {
+      case 'eof':
+      case 'socket_error':
+      case 'first_frame_timeout':
+        return true;
+      case 'bye':
+        final detail = (message ?? '').trim();
+        if (detail.isEmpty) return true;
+        return const {
+          'write_error',
+          'closed',
+          'client_closed',
+          'idle_timeout',
+          'transport_error',
+          'server_error',
+        }.contains(detail);
+      default:
+        return false;
+    }
+  }
+
+  void _cancelAutoReconnect() {
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    _reconnectAttempts = 0;
+  }
+
+  void _scheduleAutoReconnect() {
+    if (_ending || !mounted) return;
+    if (_autoReconnectTimer?.isActive ?? false) return;
+    _reconnectAttempts++;
+    final shift = (_reconnectAttempts - 1).clamp(0, 4);
+    final delayMs = (500 * (1 << shift)).clamp(500, 5000);
+    setState(() {
+      _status = '正在自动重连…';
+      _error = tr('屏幕通道暂时中断，正在自动重连（第 {0} 次）…', [_reconnectAttempts]);
+    });
+    _autoReconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
+      _autoReconnectTimer = null;
+      if (!mounted || _ending) return;
+      await _reconnect(keepFrame: true, manual: false);
+      if (!mounted || _ending) return;
+      if (_error != null && _session == null) _scheduleAutoReconnect();
     });
   }
 
@@ -558,6 +647,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   Future<void> _end() async {
     if (_ending) return;
     _ending = true;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     final session = _session;
@@ -572,6 +663,13 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   }
 
   void _retry() {
+    unawaited(_reconnect(keepFrame: false, manual: true));
+  }
+
+  Future<void> _reconnect({required bool keepFrame, required bool manual}) async {
+    if (manual) _cancelAutoReconnect();
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     final session = _session;
@@ -580,9 +678,11 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     _releaseVideo();
     _ending = false;
     setState(() {
-      _jpeg = null;
-      _seq = -1;
-      _lastFrameAtMs = 0;
+      if (!keepFrame) {
+        _jpeg = null;
+        _seq = -1;
+        _lastFrameAtMs = 0;
+      }
       _stalled = false;
       _locked = false;
       _error = null;
@@ -591,9 +691,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       _videoError = null;
       _videoPackets = 0;
       _videoStats = const RemoteVideoStats();
-      _status = '正在申请远程控制票据…';
+      _status = keepFrame ? '正在自动重连…' : '正在申请远程控制票据…';
     });
-    unawaited(_boot());
+    await _boot();
   }
 
   // ------------------------------------------------------------------ 输入发送
@@ -685,29 +785,56 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     final controller = ref.watch(appControllerProvider);
     final device = controller.deviceById(widget.hostId);
     final alias = device?.alias ?? widget.hostId;
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B1512),
-      body: SafeArea(
-        child: Column(
-          children: [
-            TpPageHeader(
-              // 插值必须走 {0} 占位符：英文词条按整句命中，否则英文界面会残留中文。
-              title: tr('远程控制 {0}', [alias]),
-              eyebrow: '实时屏幕',
-              onBack: _end,
-              actions: [
-                SoftIconButton(
-                  icon: Icons.close_rounded,
-                  tooltip: '结束',
-                  onPressed: _end,
+    return PopScope(
+      canPop: !_fullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _fullscreen) unawaited(_setFullscreen(false));
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0B1512),
+        body: _fullscreen
+            ? Stack(
+                fit: StackFit.expand,
+                children: [
+                  _buildStage(),
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: SoftIconButton(
+                          icon: Icons.fullscreen_exit_rounded,
+                          tooltip: '退出全屏',
+                          onDark: true,
+                          onPressed: () => _setFullscreen(false),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : SafeArea(
+                child: Column(
+                  children: [
+                    TpPageHeader(
+                      // 插值必须走 {0} 占位符：英文词条按整句命中，否则英文界面会残留中文。
+                      title: tr('远程控制 {0}', [alias]),
+                      eyebrow: '实时屏幕',
+                      onBack: _end,
+                      actions: [
+                        SoftIconButton(
+                          icon: Icons.fullscreen_rounded,
+                          tooltip: '全屏',
+                          onPressed: () => _setFullscreen(true),
+                        ),
+                      ],
+                    ),
+                    Expanded(child: _buildStage()),
+                    // Web 上没有可用会话，工具栏只会是一排永远禁用的按钮，直接不渲染。
+                    if (!kIsWeb) _buildToolbar(),
+                  ],
                 ),
-              ],
-            ),
-            Expanded(child: _buildStage()),
-            // Web 上没有可用会话，工具栏只会是一排永远禁用的按钮，直接不渲染。
-            if (!kIsWeb) _buildToolbar(),
-          ],
-        ),
+              ),
       ),
     );
   }

@@ -212,14 +212,19 @@ class HostScreenPump(
                 "remote_begin",
                 mapOf("maxWidth" to DEFAULT_MAX_WIDTH, "quality" to DEFAULT_QUALITY),
             )
-            if (result.optBoolean("active", false)) {
+            // RemoteControlCore.begin 成功时返回 {ok:true, codec, videoPort, videoToken...}；
+            // 失败时返回 {error, message}。旧逻辑误判了 "active" 字段，导致每个会话都
+            // 被当成 deferred，编码器已启动但控制端永远收不到视频元数据。
+            val begun = (result.optBoolean("ok", false) || result.optBoolean("active", false)) &&
+                result.optString("error").isEmpty()
+            if (begun) {
                 consecutiveBeginFailures = 0
                 attachVideo(handle, result)
                 if (clientName.isNullOrBlank()) clientName = resolveClientName(handle)
                 HostService.updateRemoteControl(active = true, clientName = clientName)
                 true
             } else {
-                val code = result.optString("error")
+                val code = result.optString("error").ifEmpty { "remote_begin_failed" }
                 // 通话中/锁屏：明确上报锁定，等下一轮重试。
                 if (code == "device_locked" || code == "screen_off") {
                     consecutiveBeginFailures = 0

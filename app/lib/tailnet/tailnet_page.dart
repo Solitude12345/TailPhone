@@ -20,9 +20,6 @@ class _TailnetPageState extends ConsumerState<TailnetPage> {
 
   Future<void> _run(Future<CommandResult> Function() action) async {
     if (_busy) return;
-    // release 构建里 assert 被移除，print 仍会进 logcat（tag: flutter）。
-    // ignore: avoid_print
-    print('[TailPhone] _run start busy=$_busy');
     setState(() => _busy = true);
     CommandResult result;
     try {
@@ -34,8 +31,6 @@ class _TailnetPageState extends ConsumerState<TailnetPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    // ignore: avoid_print
-    print('[TailPhone] _run done ok=${result.ok} code=${result.code} message=${result.message}');
     if (!mounted) return;
     if (!result.ok) {
       showTpSnack(context, result.message ?? '操作未完成。', error: true);

@@ -379,6 +379,16 @@ const Map<String, String> kEnExactC = <String, String>{
   '已打开厂商自启动设置，请允许 TailPhone 自启动。':
       'Vendor auto-start settings opened. Allow TailPhone to auto-start.',
   '厂商自启动设置': 'Vendor auto-start',
+  'ColorOS 等系统可能在退到后台约 5 秒后冻结整个应用并断掉它的网络，'
+      '即使有前台服务、唤醒锁和电池优化白名单，主控也会收不到通知。'
+      '请点“后台行为设置”，把“耗电行为控制”改为“完全允许后台行为”。'
+      '后台通知只保留 15 秒一次轻量心跳和本地事件轮询，'
+      '不持 Wi-Fi 高性能锁、不播放静音音频、不轮询状态或短信历史。':
+      'On ColorOS and similar ROMs the system may freeze the app and cut its network about five seconds after it goes to the background; even a foreground service, wake lock, and battery whitelist may not help, so the controller stops receiving notifications. Tap "Background behavior" and set "Power behavior control" to "Allow all background behavior". Background notifications keep only a lightweight heartbeat every 15 seconds and local event polling; no high-performance Wi-Fi lock, silent audio, or status/SMS-history polling.',
+  '后台行为设置': 'Background behavior',
+  '请选择“完全允许后台行为”。': 'Choose "Allow all background behavior".',
+  '请在应用详情 → 耗电管理 → 耗电行为控制 选择“完全允许后台行为”。':
+      'Open App info → Battery management → Power behavior control and choose "Allow all background behavior".',
   '被控手机号码状态已更新。': 'The Host phone line state was updated.',
   '未知号码': 'Unknown number',
   '被控手机未能接听，请检查激活状态。':
@@ -1095,4 +1105,48 @@ const Map<String, String> kEnExactC = <String, String>{
       'Direct path; only end-to-end round-trip latency is available.',
   '尚未取得该连接的直连/DERP 类型与分段延迟。':
       'The direct/DERP type and per-segment latency are not available for this connection.',
+  '拨打电话与接听挂断': 'Calls: dial, answer and hang up',
+  '发起、接听、拒接与结束通话': 'Place, answer, reject and end calls',
+  '全屏': 'Fullscreen',
+  '退出全屏': 'Exit fullscreen',
+  '屏幕通道暂时中断，正在自动重连（第 {0} 次）…': 'Screen channel interrupted; reconnecting automatically (attempt {0})…',
+  '开启托管后会记住托管意图：应用进程重启或手机重启后，公开 API 模式或 root 自动激活会自动恢复托管；只有手动暂停托管或 ADB 激活失效时才需要重新操作。不会自动接听、重拨或恢复旧命令。':
+      'Once hosting is enabled, TailPhone remembers that intent: after an app or phone restart, public-API mode or root auto-activation restores hosting automatically; re-enable it only after manually pausing hosting or losing ADB activation. Calls are never auto-answered, redialed or restored.',
+  // 被控端设置页 · 测试通知
+  '测试通知': 'Test notifications',
+  '向已连接主控广播真实信令，验证主动通知能及时、正确地到达通知栏':
+      'Broadcast real signaling to connected controllers and verify that proactive notifications arrive promptly and correctly in the notification shade',
+  '新短信通知': 'New SMS notification',
+  '广播 sms_received；主控应显示「TailPhone 新短信」隐私横幅':
+      'Broadcasts sms_received; the controller should show the "TailPhone New SMS" privacy alert',
+  '来电响铃通知': 'Incoming call ringing notification',
+  '广播 call_state ringing；主控应响铃并显示测试来电，约 10 秒后自动结束':
+      'Broadcasts call_state ringing; the controller should ring and show a test call, ending automatically after about 10 seconds',
+  '并发来电（静音）': 'Concurrent call (silent)',
+  '连续两通测试来电；第二通应进入静音高优先级渠道':
+      'Two test calls in a row; the second should use the silent high-priority channel',
+  '未接来电通知': 'Missed call notification',
+  '响铃后自动结束且未接听；主控应保留「TailPhone 未接来电」历史提醒':
+      'Rings, then ends unanswered; the controller should keep a "TailPhone Missed Call" history alert',
+  '结束测试来电': 'End test call',
+  '结束所有仍由本页触发的测试来电（不影响真实通话）':
+      'End all test calls still ringing from this page (real calls are unaffected)',
+  '已广播新短信测试通知；主控在线时会立即收到。':
+      'New SMS test notification broadcast; an online controller will receive it immediately.',
+  '已广播来电响铃测试通知，约 10 秒后自动结束；主控在线时会立即收到。':
+      'Ringing test notification broadcast; it ends automatically after about 10 seconds. An online controller will receive it immediately.',
+  '已广播两通并发测试来电，第二通走静音高优先级渠道，约 10 秒后自动结束。':
+      'Two concurrent test calls broadcast; the second uses the silent high-priority channel and both end after about 10 seconds.',
+  '已广播未接来电测试通知，响铃约 3 秒后自动结束并保留未接来电提醒。':
+      'Missed-call test notification broadcast; it rings for about 3 seconds, ends, and keeps a missed-call history alert.',
+  '已结束进行中的测试来电。': 'Ended the active test call.',
+  '当前没有进行中的测试来电。': 'There is no active test call.',
+  '测试通知已发送。': 'Test notification sent.',
+  '请先开启远程托管，再发送测试通知。': 'Turn on remote hosting before sending test notifications.',
+  '测试通知发送失败，请确认原生桥可用。':
+      'Could not send the test notification. Check that the native bridge is available.',
+  '测试通知发送失败。': 'Could not send the test notification.',
+  // 设备详情 · 同步状态（精确到秒的相对时间）
+  '{0}秒前': '{0}s ago',
+  '{0}分钟前': '{0} min ago',
 };

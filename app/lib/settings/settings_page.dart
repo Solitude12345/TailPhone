@@ -227,6 +227,31 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
     showTpSnack(context, result.message ?? '未授予通知权限。', error: true);
   }
 
+  /// 被控端「测试通知」：由被控端向所有已连接主控广播一条真实 Direct v3 测试事件。
+  Future<void> _sendTestNotification(BuildContext context, WidgetRef ref, String kind) async {
+    final controller = ref.read(appControllerProvider);
+    final result = await controller.sendHostTestNotification(kind);
+    if (!context.mounted) return;
+    if (result != null && result['ok'] == true) {
+      final ended = (result['ended'] as num?)?.toInt() ?? 0;
+      final message = switch (kind) {
+        'sms' => '已广播新短信测试通知；主控在线时会立即收到。',
+        'call_ring' => '已广播来电响铃测试通知，约 10 秒后自动结束；主控在线时会立即收到。',
+        'call_concurrent' => '已广播两通并发测试来电，第二通走静音高优先级渠道，约 10 秒后自动结束。',
+        'call_missed' => '已广播未接来电测试通知，响铃约 3 秒后自动结束并保留未接来电提醒。',
+        'call_end' => ended > 0 ? '已结束进行中的测试来电。' : '当前没有进行中的测试来电。',
+        _ => '测试通知已发送。',
+      };
+      showTpSnack(context, message);
+      return;
+    }
+    final code = result?['code'] as String?;
+    final message = code == 'hosting_off'
+        ? '请先开启远程托管，再发送测试通知。'
+        : (result == null ? '测试通知发送失败，请确认原生桥可用。' : '测试通知发送失败。');
+    showTpSnack(context, message, error: true);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(appControllerProvider);
@@ -573,11 +598,36 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                                 '电池优化白名单与厂商自启动开关需要你在系统设置里手动放行。',
                                 style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
                               ),
+                              const SizedBox(height: 8),
+                              TpText(
+                                'ColorOS 等系统可能在退到后台约 5 秒后冻结整个应用并断掉它的网络，'
+                                '即使有前台服务、唤醒锁和电池优化白名单，主控也会收不到通知。'
+                                '请点“后台行为设置”，把“耗电行为控制”改为“完全允许后台行为”。'
+                                '后台通知只保留 15 秒一次轻量心跳和本地事件轮询，'
+                                '不持 Wi-Fi 高性能锁、不播放静音音频、不轮询状态或短信历史。',
+                                style: context.texts.bodySmall?.copyWith(color: c.inkMuted, height: 1.5),
+                              ),
                               const SizedBox(height: 12),
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: [
+                                  FilledButton.tonalIcon(
+                                    onPressed: () async {
+                                      final result = await controller
+                                          .nativeInvoke('openBackgroundSettings');
+                                      if (!context.mounted) return;
+                                      final opened = result?['opened']?.toString() ?? '';
+                                      showTpSnack(
+                                        context,
+                                        opened == 'power_control'
+                                            ? '请选择“完全允许后台行为”。'
+                                            : '请在应用详情 → 耗电管理 → 耗电行为控制 选择“完全允许后台行为”。',
+                                      );
+                                    },
+                                    icon: const Icon(Icons.battery_alert_outlined, size: 18),
+                                    label: const TpText('后台行为设置'),
+                                  ),
                                   FilledButton.tonalIcon(
                                     onPressed: () async {
                                       final result = await controller
@@ -610,6 +660,65 @@ Future<void> _logoutTailnet(BuildContext context, WidgetRef ref) async {
                             ],
                           ),
                         ),
+                        if (role == DeviceRole.host) ...[
+                          const SizedBox(height: 24),
+                          SectionTitle(
+                            title: '测试通知',
+                            subtitle: '向已连接主控广播真实信令，验证主动通知能及时、正确地到达通知栏',
+                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                          ),
+                          TpCard(
+                            padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+                            child: Column(
+                              children: [
+                                TpActionTile(
+                                  key: const ValueKey('host-test-notify-sms'),
+                                  icon: Icons.sms_outlined,
+                                  title: '新短信通知',
+                                  subtitle: '广播 sms_received；主控应显示「TailPhone 新短信」隐私横幅',
+                                  onTap: () => _sendTestNotification(context, ref, 'sms'),
+                                  tone: TpBadgeTone.info,
+                                ),
+                                const Divider(indent: 16, endIndent: 16),
+                                TpActionTile(
+                                  key: const ValueKey('host-test-notify-call-ring'),
+                                  icon: Icons.phone_callback_rounded,
+                                  title: '来电响铃通知',
+                                  subtitle: '广播 call_state ringing；主控应响铃并显示测试来电，约 10 秒后自动结束',
+                                  onTap: () => _sendTestNotification(context, ref, 'call_ring'),
+                                  tone: TpBadgeTone.accent,
+                                ),
+                                const Divider(indent: 16, endIndent: 16),
+                                TpActionTile(
+                                  key: const ValueKey('host-test-notify-call-concurrent'),
+                                  icon: Icons.ring_volume_rounded,
+                                  title: '并发来电（静音）',
+                                  subtitle: '连续两通测试来电；第二通应进入静音高优先级渠道',
+                                  onTap: () => _sendTestNotification(context, ref, 'call_concurrent'),
+                                  tone: TpBadgeTone.warning,
+                                ),
+                                const Divider(indent: 16, endIndent: 16),
+                                TpActionTile(
+                                  key: const ValueKey('host-test-notify-call-missed'),
+                                  icon: Icons.phone_missed_rounded,
+                                  title: '未接来电通知',
+                                  subtitle: '响铃后自动结束且未接听；主控应保留「TailPhone 未接来电」历史提醒',
+                                  onTap: () => _sendTestNotification(context, ref, 'call_missed'),
+                                  tone: TpBadgeTone.danger,
+                                ),
+                                const Divider(indent: 16, endIndent: 16),
+                                TpActionTile(
+                                  key: const ValueKey('host-test-notify-call-end'),
+                                  icon: Icons.call_end_rounded,
+                                  title: '结束测试来电',
+                                  subtitle: '结束所有仍由本页触发的测试来电（不影响真实通话）',
+                                  onTap: () => _sendTestNotification(context, ref, 'call_end'),
+                                  tone: TpBadgeTone.neutral,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 24),
                         SectionTitle(
                           title: '内置 Tailnet',

@@ -101,6 +101,7 @@ class TailPhoneController extends ChangeNotifier {
   bool _nativeBackgroundPumpActive = false;
   Timer? _reconnectTimer;
   bool _reconnecting = false;
+  bool _remoteFullscreen = false;
   String? _clientConnectionHandle;
   /// 当前原生控制面连接指向的 hostId（`_clientConnectionHandle` 为 null 时无意义）。
   /// 撤销配对时用它判断「要不要顺手把这条连接断掉」。
@@ -214,6 +215,15 @@ class TailPhoneController extends ChangeNotifier {
   /// 主控是否正在复用系统 Tailscale（不加入内置 tsnet 节点）。
   bool get usesSystemTailnetClient => _role == DeviceRole.client && _systemTailnetClient;
 
+  /// 远程控制页进入沉浸式全屏时，客户端外壳隐藏顶部栏与底部导航，只保留远程画面。
+  bool get remoteFullscreen => _remoteFullscreen;
+
+  void setRemoteFullscreen(bool value) {
+    if (_remoteFullscreen == value) return;
+    _remoteFullscreen = value;
+    _safeNotify();
+  }
+
   Future<void> setSystemTailnetClient(bool value) async {
     _systemTailnetClient = value;
     await store.setString('tp.systemTailnetClient', value ? '1' : '0');
@@ -284,7 +294,11 @@ class TailPhoneController extends ChangeNotifier {
     _latencyTimer = null;
     _clientEventTimer?.cancel();
     _clientEventTimer = null;
-    if (_clientConnectionHandle != null) unawaited(_enterNativeBackground());
+    // 不要等「已经连上」才启动原生泵：冷启动后用户可能在自动重连完成前就切到后台。
+    // 之前这里用 `_clientConnectionHandle != null` 挡住，导致 autoReconnect 稍后完成时
+    // 仍在后台却只启动 Dart 计时器，Flutter 挂起后彻底收不到通知。
+    // 原生泵可以先启动并等待 Dart 建立连接；连上后它会直接 drain/ping，负责后台通知。
+    unawaited(_enterNativeBackground());
   }
 
   Future<void> _enterNativeBackground() async {
@@ -647,6 +661,32 @@ class TailPhoneController extends ChangeNotifier {
     if (hostId == null || callId == null || state == null) return;
     final device = deviceById(hostId);
     if (device == null) return;
+    final peer = ((args['peer'] as String?) ?? (args['number'] as String?) ?? '').trim();
+    // 被控端设置页「测试通知」发出的合成 call_state（callId 带 test- 前缀）：
+    // 只驱动主控的系统通知，不进入真实来电列表/活动通话状态，也不影响真实电话。
+    if (callId.startsWith('test-')) {
+      if (state == 'ringing') {
+        unawaited(_native.invoke('notifyCall', {
+          'hostId': hostId,
+          'callId': callId,
+          'action': 'ring',
+          'number': peer,
+          'test': true,
+        }));
+        _audit('收到被控端的测试来电通知。');
+      } else if (state == 'ended') {
+        final missed = callId.startsWith('test-missed-');
+        unawaited(_native.invoke('notifyCall', {
+          'hostId': hostId,
+          'callId': callId,
+          'action': 'stop',
+          'missed': missed,
+          'test': true,
+        }));
+        _audit(missed ? '收到被控端的测试未接来电通知。' : '被控端的测试来电已结束。');
+      }
+      return;
+    }
     switch (state) {
       case 'ringing':
         if (_incomingCalls.any((call) => call.hostId == hostId && call.callId == callId)) return;
@@ -654,7 +694,6 @@ class TailPhoneController extends ChangeNotifier {
         final incomingSim = (requestedProfile != null ? device.simById(requestedProfile) : null) ??
             device.activeSims.firstOrNull ??
             device.sims.firstOrNull;
-        final peer = ((args['peer'] as String?) ?? (args['number'] as String?) ?? '').trim();
         _incomingCalls.add(
           IncomingCall(
             hostId: hostId,
@@ -688,6 +727,7 @@ class TailPhoneController extends ChangeNotifier {
           unawaited(_media?.setMuted(false) ?? Future<void>.value());
         }
       case 'ended':
+        final wasRinging = _incomingCalls.any((call) => call.hostId == hostId && call.callId == callId);
         _incomingCalls.removeWhere((call) => call.hostId == hostId && call.callId == callId);
         final current = _activeCall;
         final matchesCurrent = current != null &&
@@ -702,6 +742,8 @@ class TailPhoneController extends ChangeNotifier {
             'hostId': hostId,
             'callId': callId,
             'action': 'stop',
+            // 仍处于待接听就被对端结束 → 记为未接来电，保留一条历史提醒。
+            'missed': wasRinging,
           }));
         }
       default:
@@ -725,6 +767,16 @@ class TailPhoneController extends ChangeNotifier {
         'sim1';
     final id = (m['smsId'] as String?) ?? _nextId('remote');
     if (_messages.any((message) => message.hostId == resolvedHostId && message.id == id)) return;
+    // 被控端设置页「测试通知」的合成短信（test-sms-*）：只驱动系统通知，
+    // 不写进真实收件箱、不增加未读数，也不影响真实短信会话。
+    if (id.startsWith('test-sms-')) {
+      unawaited(_native.invoke('notifyIncomingSms', {
+        'hostId': resolvedHostId,
+        'smsId': id,
+      }));
+      _audit('收到被控端的测试短信通知。');
+      return;
+    }
     final sim = device.simById(profileId);
     final ts = (m['timestampMs'] as num?)?.toInt();
     final message = SmsMessage(
@@ -790,6 +842,9 @@ class TailPhoneController extends ChangeNotifier {
     final rows = args['messages'];
     if (rows is! List) return;
     var added = 0;
+    // 本次同步中新出现的 incoming 短信：交给原生按水位线判断哪些是离线期间
+    // 错过的（首次运行只建立基线，不会把旧收件箱一次性刷成通知）。
+    final newIncoming = <Map<String, Object?>>[];
     for (final row in rows) {
       if (row is! Map) continue;
       final smsId = (row['smsId'] as String?) ?? '';
@@ -824,6 +879,15 @@ class TailPhoneController extends ChangeNotifier {
         ),
       );
       added++;
+      if (direction != 'outgoing') {
+        newIncoming.add(<String, Object?>{'smsId': smsId, 'timestampMs': ts});
+      }
+    }
+    if (newIncoming.isNotEmpty) {
+      unawaited(_native.invoke('notifyIncomingSmsFromHistory', {
+        'hostId': device.hostId,
+        'messages': newIncoming,
+      }));
     }
     if (added > 0) {
       _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
@@ -912,6 +976,12 @@ class TailPhoneController extends ChangeNotifier {
     if (next.isNotEmpty && !_smsHistoryCursors.add(next)) return;
     final args = next.isEmpty ? '{}' : jsonEncode({'cursor': next});
     await _nativeCall('clientSend', {'op': 'sms_history', 'args': args});
+  }
+
+  /// 被控端设置页「测试通知」：由被控端向已连接主控广播一条测试事件
+  /// （sms_received / call_state），验证从被控端到主控通知栏的完整链路。
+  Future<Map<String, Object?>?> sendHostTestNotification(String kind) {
+    return _nativeCall('hostTestNotification', {'kind': kind});
   }
 
   /// 远端系统通话记录是否可用。
@@ -1263,8 +1333,18 @@ class TailPhoneController extends ChangeNotifier {
         'call.log' => PermissionScope.callLog,
         'sim.switch' || 'profile.switch' => PermissionScope.profileSwitch,
         'screen.control' || 'screen.capture' => PermissionScope.remoteControl,
-        _ => null,
-      };
+    _ => null,
+  };
+
+  /// Go 侧 `call.control` 同时覆盖拨号与接听/挂断；解码时必须展开成两个 UI 权限，
+  /// 否则主控端已授予通话控制却始终显示“拨打电话”未授权。
+  static Set<PermissionScope> _permissionsFromWire(String value) {
+    if (value == 'call.control') {
+      return {PermissionScope.dial, PermissionScope.callControl};
+    }
+    final scope = _permissionFromWire(value);
+    return scope == null ? const {} : {scope};
+  }
 
   /// 新主控配对时默认申请的权限。读取设备状态与 SIM 资料是设备卡、号码页和
   /// 收件箱正常工作的前提；不把切卡（profile.switch）默认授予，需另行授权。
@@ -1910,6 +1990,11 @@ class TailPhoneController extends ChangeNotifier {
         unawaited(requestHostState());
         unawaited(requestSmsHistory(restart: true));
       }
+    }
+    // 启动时被控端可能仍在自动恢复托管（或正处于网络切换），第一次 autoReconnect
+    // 失败不能就此停在“离线”；前台保持退避重试，直到有设备恢复在线。
+    if (!_disposed && !isDemo && _role == DeviceRole.client && !_devices.any((d) => d.online)) {
+      _scheduleReconnect();
     }
   }
 
@@ -2790,7 +2875,17 @@ class TailPhoneController extends ChangeNotifier {
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
         final localName = _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : _defaultNodeName;
         final ensured = await _native.invoke('ensureLocalNode', {'nodeName': localName});
-        _nativeNodeHandle = (ensured?['nodeHandle'] as String?) ?? _nativeNodeHandle;
+        final ensuredHandle = ensured?['nodeHandle'] as String?;
+        if (ensured == null || ensured['ok'] == false || ensuredHandle == null || ensuredHandle.isEmpty) {
+          final current = deviceById(hostId) ?? device;
+          _replaceDevice(current.copyWith(online: false, quality: ConnectionQuality.unknown, latencyMs: 0));
+          _safeNotify();
+          return CommandResult.blocked(
+            (ensured?['code'] as String?) ?? 'identity_unavailable',
+            (ensured?['message'] as String?) ?? '无法创建设备身份，请稍后重试。',
+          );
+        }
+        _nativeNodeHandle = ensuredHandle;
       }
       final native = await _nativeCall('clientConnect', {
         'nodeHandle': _nativeNodeHandle ?? '',
@@ -2948,12 +3043,20 @@ class TailPhoneController extends ChangeNotifier {
     if (!isDemo) {
       // 真实链路：经 tsnet 或局域网 TCP 连到 Host，完成 Ed25519 挑战/配对认证。
       // Dart 只传公开信息；hostPublicKey 用于 LAN 模式固定主机身份（没有 WhoIs）。
-      final transport = payload['transport'] as String?;
+      final payloadTransport = (payload['transport'] as String?) ?? 'tailnet';
       // 「lan」= 局域网直连；「system-tailnet」= 主控经系统级 tailnet 直连被控端。
       // 两者都不要求主控 App 自己入网，握手用 LAN 式（配对码 + 设备公钥）。
-      final lanOnly = transport == 'lan' || transport == 'system-tailnet';
-      resolvedTransport = (transport == 'lan' || transport == 'system-tailnet' || transport == 'tailnet')
-          ? transport!
+      // 被控端内置 tsnet 的配对码固定写 transport=tailnet；如果主控选择“系统 Tailscale”，
+      // 实际数据面由 OS 的 tun 承载，必须按 system-tailnet 直连握手，不能去启动未入网的
+      // 内置 tsnet 节点，否则会拿到空 nodeHandle 并报 SESSION_NOT_FOUND。
+      final requestedTransport = (_systemTailnetClient && payloadTransport == 'tailnet')
+          ? 'system-tailnet'
+          : payloadTransport;
+      final lanOnly = requestedTransport == 'lan' || requestedTransport == 'system-tailnet';
+      resolvedTransport = (requestedTransport == 'lan' ||
+              requestedTransport == 'system-tailnet' ||
+              requestedTransport == 'tailnet')
+          ? requestedTransport
           : 'tailnet';
       final hostPublicKey = payload['pub'] as String?;
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
@@ -2961,7 +3064,14 @@ class TailPhoneController extends ChangeNotifier {
         // ensureLocalNode 只建节点实例，不会触发入网/登录。
         final localName = _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : _defaultNodeName;
         final ensured = await _native.invoke('ensureLocalNode', {'nodeName': localName});
-        _nativeNodeHandle = (ensured?['nodeHandle'] as String?) ?? _nativeNodeHandle;
+        final ensuredHandle = ensured?['nodeHandle'] as String?;
+        if (ensured == null || ensured['ok'] == false || ensuredHandle == null || ensuredHandle.isEmpty) {
+          return CommandResult.blocked(
+            (ensured?['code'] as String?) ?? 'identity_unavailable',
+            (ensured?['message'] as String?) ?? '无法创建设备身份，请稍后重试。',
+          );
+        }
+        _nativeNodeHandle = ensuredHandle;
       }
       final native = await _nativeCall('clientConnect', {
         'nodeHandle': _nativeNodeHandle ?? '',
@@ -2983,7 +3093,7 @@ class TailPhoneController extends ChangeNotifier {
           (native?['code'] as String?) ?? 'pairing_unavailable',
           (native?['message'] as String?) ??
               (lanOnly
-                  ? (transport == 'system-tailnet'
+                  ? (resolvedTransport == 'system-tailnet'
                       ? '无法连接到该被控手机：请确认系统 Tailnet 已连通、被控端已开启「系统 Tailnet 直连」并正在托管。'
                       : '无法连接到该被控手机，请确认两台手机在同一局域网且已开启托管。')
                   : '无法连接到该被控手机，请确认它在 Tailnet 内且已开启托管。'),
@@ -3171,7 +3281,11 @@ class TailPhoneController extends ChangeNotifier {
       if (lanOnly && (_nativeNodeHandle == null || _nativeNodeHandle!.isEmpty)) {
         final localName = _tailnet.nodeName.isNotEmpty ? _tailnet.nodeName : _defaultNodeName;
         final ensured = await _native.invoke('ensureLocalNode', {'nodeName': localName});
-        _nativeNodeHandle = (ensured?['nodeHandle'] as String?) ?? _nativeNodeHandle;
+        final ensuredHandle = ensured?['nodeHandle'] as String?;
+        if (ensured == null || ensured['ok'] == false || ensuredHandle == null || ensuredHandle.isEmpty) {
+          continue;
+        }
+        _nativeNodeHandle = ensuredHandle;
       }
       final native = await _nativeCall('clientConnect', {
         'nodeHandle': _nativeNodeHandle ?? '',
@@ -3199,17 +3313,27 @@ class TailPhoneController extends ChangeNotifier {
         localAddress: (native['localAddress'] as String?) ?? '',
         remoteAddress: _hostPart((link['address'] as String?) ?? ''),
       ));
-      _startClientEvents();
-      unawaited(requestSmsHistory(restart: true));
-      unawaited(requestHostState());
+      if (_appInForeground) {
+        _startClientEvents();
+        unawaited(requestSmsHistory(restart: true));
+        unawaited(requestHostState());
+      } else {
+        // 自动重连是在后台完成的：Dart 计时器很快会被系统挂起，必须把事件消费
+        // 交给已经启动的原生后台泵（它会在连接建立后继续 drainEventsForBackground）。
+        unawaited(_enterNativeBackground());
+      }
       _audit('已自动重连 ${device.alias}。');
     }
     _safeNotify();
+    if (!_disposed && _role == DeviceRole.client && !_devices.any((d) => d.online)) {
+      _scheduleReconnect();
+    }
   }
 
   /// 兼容旧版只保存 `lanOnly` 的直连记录：Tailnet IPv4 视为系统 Tailscale，其余视为局域网。
-  static String _clientTransport(Map<String, Object?> link) {
+  String _clientTransport(Map<String, Object?> link) {
     final stored = (link['transport'] as String?)?.trim() ?? '';
+    if (stored == 'tailnet' && _systemTailnetClient) return 'system-tailnet';
     if (stored == 'lan' || stored == 'system-tailnet' || stored == 'tailnet') return stored;
     if (link['lanOnly'] == true) {
       final host = _hostPart((link['address'] as String?) ?? '');
@@ -4629,6 +4753,19 @@ class TailPhoneController extends ChangeNotifier {
     // 插拔卡也应当被反映出来（原生未托管时会回 host_service_not_running，静默即可）。
     await refreshHostSims();
     await refreshHostAuthorization();
+    // 后台自动恢复托管 / 特权桥稍后挂载时，Dart 侧必须同步刷新真实激活模式，
+    // 否则界面会长期停在“公开 API 模式已在使用”，直到用户手动点刷新激活。
+    final activation = await _native.invoke('refreshActivation');
+    if (_role != DeviceRole.host || _host == null) return;
+    if (activation != null && activation['ok'] != false) {
+      final phase = _parseActivation(activation['activation'] as String?);
+      final message = (activation['message'] as String?) ?? _activationMessageFor(phase);
+      if (_host!.activation != phase || _host!.activationMessage != message) {
+        _host = _host!.copyWith(activation: phase, activationMessage: message);
+      }
+    }
+    await refreshTelephonyCapabilities();
+    _safeNotify();
   }
 
   /// 刷新被控端的授权主控列表（及托管中的待确认配对请求）。
@@ -4654,8 +4791,7 @@ class TailPhoneController extends ChangeNotifier {
           final decoded = jsonDecode(permissionsRaw);
           if (decoded is List) {
             for (final entry in decoded) {
-              final scope = entry is String ? _permissionFromWire(entry) : null;
-              if (scope != null) permissions.add(scope);
+              if (entry is String) permissions.addAll(_permissionsFromWire(entry));
             }
           }
         }
@@ -4693,8 +4829,7 @@ class TailPhoneController extends ChangeNotifier {
           final decoded = jsonDecode(permissionsRaw);
           if (decoded is List) {
             for (final entry in decoded) {
-              final scope = entry is String ? _permissionFromWire(entry) : null;
-              if (scope != null) permissions.add(scope);
+              if (entry is String) permissions.addAll(_permissionsFromWire(entry));
             }
           }
         }
@@ -4807,9 +4942,19 @@ class TailPhoneController extends ChangeNotifier {
     final snapshot = _host!;
     final target = snapshot.authorizedDevices.where((d) => d.clientId == clientId).firstOrNull;
     if (target == null) return const CommandResult.blocked('not_found', '设备授权不存在。');
-    if (target.permissions.contains(scope) == enabled) return const CommandResult.ok();
+    final isCallControl = scope == PermissionScope.dial || scope == PermissionScope.callControl;
+    final currentlyEnabled = target.permissions.contains(PermissionScope.callControl);
+    if (isCallControl ? currentlyEnabled == enabled : target.permissions.contains(scope) == enabled) {
+      return const CommandResult.ok();
+    }
     final nextPermissions = Set<PermissionScope>.of(target.permissions);
-    if (enabled) {
+    if (isCallControl) {
+      if (enabled) {
+        nextPermissions.addAll({PermissionScope.dial, PermissionScope.callControl});
+      } else {
+        nextPermissions.removeAll({PermissionScope.dial, PermissionScope.callControl});
+      }
+    } else if (enabled) {
       nextPermissions.add(scope);
     } else {
       nextPermissions.remove(scope);
@@ -4824,7 +4969,7 @@ class TailPhoneController extends ChangeNotifier {
     }
     if (!isDemo) {
       // 权限必须由被控端原生落库；只有原生确认成功才改本地状态，失败保持原值。
-      final wire = nextPermissions.map(_wirePermission).toList()..sort();
+      final wire = nextPermissions.map(_wirePermission).toSet().toList()..sort();
       final native = await _nativeCall('hostSetClientPermissions', {
         'clientId': clientId,
         'permissions': wire.join(','),

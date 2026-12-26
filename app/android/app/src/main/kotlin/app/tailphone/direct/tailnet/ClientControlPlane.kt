@@ -130,8 +130,11 @@ class ClientControlPlane private constructor() {
 
     /** 后台断线时用最近一次连接参数重连；不涉及配对令牌，主控仍会重新认证。 */
     @Synchronized
-    fun reconnectSaved(): Map<String, Any?> {
-        if (isConnected()) return status()
+    @JvmOverloads
+    fun reconnectSaved(force: Boolean = false): Map<String, Any?> {
+        // 后台心跳（ping）超时说明当前连接可能已经是半开/僵死状态：即使 connected
+        // 标志还在，也必须丢掉旧 handle 重新握手，不能一直 poll 一个死连接。
+        if (isConnected() && !force) return status()
         val cfg = savedConnectConfig
             ?: return linkedMapOf("ok" to false, "code" to "no_saved_connection")
         return try {
@@ -195,6 +198,7 @@ class ClientControlPlane private constructor() {
                 val raw = Gomobile.pollEvents(handle, 64L)
                 val array = if (raw.isBlank()) JSONArray() else JSONArray(raw)
                 var gotEvents = false
+                var rttMs: Int? = null
                 for (index in 0 until array.length()) {
                     val event = array.optJSONObject(index) ?: continue
                     gotEvents = true
@@ -203,12 +207,17 @@ class ClientControlPlane private constructor() {
                     if (data != null && data.optString("op") == "pong") {
                         val replyNonce = data.optJSONObject("args")?.optString("nonce").orEmpty()
                         if (replyNonce == nonce) {
-                            val rttMs = ((System.nanoTime() - started) / 1_000_000.0).roundToInt().coerceAtLeast(1)
-                            return linkedMapOf("ok" to true, "rttMs" to rttMs)
+                            if (rttMs == null) {
+                                rttMs = ((System.nanoTime() - started) / 1_000_000.0).roundToInt().coerceAtLeast(1)
+                            }
+                            // 只消费匹配的 pong；同一批里排在 pong 后面的事件仍要入队，
+                            // 不能像以前那样直接 return，否则恰好和心跳同批的短信/来电会丢。
+                            continue
                         }
                     }
                     bufferedEvents.addLast(event.toString())
                 }
+                if (rttMs != null) return linkedMapOf("ok" to true, "rttMs" to rttMs)
                 if (!gotEvents) Thread.sleep(4)
             }
             linkedMapOf("ok" to false, "code" to "ping_timeout", "message" to "被控端未在 ${timeoutMs}ms 内回应 ping")
@@ -246,7 +255,16 @@ class ClientControlPlane private constructor() {
             if (generation != null) put("generation", generation)
             put("args", if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson))
         }
-        val raw = Gomobile.sendControlAndWait(handle, envelope.toString())
+        val raw = try {
+            Gomobile.sendControlAndWait(handle, envelope.toString())
+        } catch (error: Throwable) {
+            if (isConnectionClosedMessage(error.message)) {
+                connected = false
+                lastError = "control connection is closed"
+                runCatching { ControllerForegroundService.refreshNotification() }
+            }
+            throw error
+        }
         sequence++
         val response = runCatching { JSONObject(raw) }.getOrNull()
         val responseOp = response?.optString("op")
@@ -289,6 +307,7 @@ class ClientControlPlane private constructor() {
                 array.optJSONObject(index)?.let { events.add(it.toString()) }
             }
         }
+        events.forEach(::markClosedIfNeeded)
         return linkedMapOf("ok" to true, "events" to events)
     }
 
@@ -313,7 +332,23 @@ class ClientControlPlane private constructor() {
                 rememberBackgroundEvent(text)
             }
         }
+        events.forEach(::markClosedIfNeeded)
         return linkedMapOf("ok" to true, "events" to events)
+    }
+
+    private fun markClosedIfNeeded(raw: String) {
+        val event = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (event.optString("type") != "closed") return
+        val conn = event.optString("conn")
+        if (conn.isEmpty() || conn == connectionHandle) {
+            connected = false
+            lastError = "control connection is closed"
+        }
+    }
+
+    private fun isConnectionClosedMessage(message: String?): Boolean {
+        val text = message.orEmpty()
+        return text.contains("SESSION_CLOSED") || text.contains("control connection is closed") || text.contains("control connection closed")
     }
 
     private fun rememberBackgroundEvent(raw: String) {

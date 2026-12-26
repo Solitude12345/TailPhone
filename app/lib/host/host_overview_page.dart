@@ -197,8 +197,8 @@ class HostOverviewPage extends ConsumerWidget {
                     const SizedBox(width: 7),
                     Expanded(
                       child: TpText(
-                        '手机重启或应用进程被终止后，远程托管默认关闭；公开 API 模式的能力重启后依然有效，'
-                        'root 自动激活无需电脑，ADB 激活则需要重跑。不会自动接听、重拨或恢复旧命令。',
+                        '开启托管后会记住托管意图：应用进程重启或手机重启后，公开 API 模式或 root 自动激活会自动恢复托管；'
+                        '只有手动暂停托管或 ADB 激活失效时才需要重新操作。不会自动接听、重拨或恢复旧命令。',
                         style: context.texts.bodySmall?.copyWith(color: c.inkFaint, height: 1.6),
                       ),
                     ),
